@@ -1,0 +1,4660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>The Disaster Town</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23e67f67'/%3E%3C/svg%3E" />
+  <meta name="description" content="A living Mediterranean seaside town in real-time 3D WebGL2 that you can destroy with natural disasters." />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141a24;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    #glCanvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+      touch-action: none;
+    }
+    #glCanvas:active { cursor: grabbing; }
+
+    .controls {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px;
+      border-radius: 14px;
+      background: rgba(16, 20, 28, 0.62);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+      z-index: 10;
+      max-width: calc(100vw - 24px);
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .controls button {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      background: rgba(255, 255, 255, 0.07);
+      color: rgba(255, 252, 245, 0.94);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      padding: 9px 15px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: background 140ms ease, transform 100ms ease, border-color 140ms ease, color 140ms ease;
+      white-space: nowrap;
+    }
+    .controls button:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(255, 255, 255, 0.28);
+      transform: translateY(-1px);
+    }
+    .controls button:active {
+      transform: translateY(0px) scale(0.98);
+    }
+    .controls button.active {
+      background: rgba(236, 126, 72, 0.88);
+      border-color: rgba(255, 198, 152, 0.65);
+      color: #ffffff;
+      box-shadow: 0 2px 12px rgba(236, 126, 72, 0.42);
+    }
+    .controls .divider {
+      width: 1px;
+      height: 22px;
+      background: rgba(255, 255, 255, 0.16);
+      margin: 0 2px;
+    }
+    #btn-reset {
+      background: rgba(255, 255, 255, 0.12);
+    }
+    #btn-reset:hover {
+      background: rgba(255, 255, 255, 0.24);
+    }
+
+    @media (max-width: 540px) {
+      .controls {
+        bottom: 12px;
+        gap: 5px;
+        padding: 5px;
+      }
+      .controls button {
+        font-size: 12px;
+        padding: 8px 11px;
+      }
+      .controls .divider { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="glCanvas"></canvas>
+  <nav class="controls" aria-label="Disaster Controls">
+    <button id="btn-tsunami" type="button">Tsunami</button>
+    <button id="btn-earthquake" type="button">Earthquake</button>
+    <button id="btn-meteor" type="button">Meteor</button>
+    <button id="btn-tornado" type="button">Tornado</button>
+    <span class="divider" aria-hidden="true"></span>
+    <button id="btn-reset" type="button">Reset</button>
+  </nav>
+  <script>
+// ============================================================
+// 01_math_gl.js — Math, Noise, WebGL2 Helpers & MeshBuilder
+// ============================================================
+'use strict';
+
+// Deterministic PRNG (Mulberry32)
+function createRNG(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0;
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Fast 2D Value Noise & FBM
+function hash2(x, y) {
+  let n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function noise2D(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash2(ix, iy);
+  const b = hash2(ix + 1, iy);
+  const c = hash2(ix, iy + 1);
+  const d = hash2(ix + 1, iy + 1);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+function fbm2D(x, y, octaves = 4) {
+  let val = 0, amp = 0.5, freq = 1.0;
+  for (let i = 0; i < octaves; i++) {
+    val += amp * noise2D(x * freq, y * freq);
+    freq *= 2.03;
+    amp *= 0.5;
+  }
+  return val;
+}
+
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function smoothstep(e0, e1, x) {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+// Color helper: hex string -> linear-ish RGB [0..1]
+function hexRGB(hex, jitter = 0, rng = null) {
+  const n = parseInt(hex.replace('#', ''), 16);
+  let r = ((n >> 16) & 255) / 255;
+  let g = ((n >> 8) & 255) / 255;
+  let b = (n & 255) / 255;
+  if (jitter && rng) {
+    const j = (rng() - 0.5) * jitter;
+    r = clamp(r + j, 0, 1);
+    g = clamp(g + j, 0, 1);
+    b = clamp(b + j, 0, 1);
+  }
+  // Convert sRGB to linear for proper PBR lighting
+  return [Math.pow(r, 2.2), Math.pow(g, 2.2), Math.pow(b, 2.2)];
+}
+
+function scaleRGB(c, s) {
+  return [clamp(c[0] * s, 0, 2), clamp(c[1] * s, 0, 2), clamp(c[2] * s, 0, 2)];
+}
+
+// ============================================================
+// Column-major 4x4 Matrix Math
+// ============================================================
+const M4 = {
+  create() {
+    const m = new Float32Array(16);
+    m[0] = m[5] = m[10] = m[15] = 1;
+    return m;
+  },
+  identity(out) {
+    out.fill(0);
+    out[0] = out[5] = out[10] = out[15] = 1;
+    return out;
+  },
+  multiply(out, a, b) {
+    const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3],
+          a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7],
+          a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11],
+          a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+    for (let i = 0; i < 4; i++) {
+      const bi = i * 4;
+      const b0 = b[bi], b1 = b[bi + 1], b2 = b[bi + 2], b3 = b[bi + 3];
+      out[bi]     = a00 * b0 + a10 * b1 + a20 * b2 + a30 * b3;
+      out[bi + 1] = a01 * b0 + a11 * b1 + a21 * b2 + a31 * b3;
+      out[bi + 2] = a02 * b0 + a12 * b1 + a22 * b2 + a32 * b3;
+      out[bi + 3] = a03 * b0 + a13 * b1 + a23 * b2 + a33 * b3;
+    }
+    return out;
+  },
+  perspective(out, fovy, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovy * 0.5);
+    const nf = 1 / (near - far);
+    out.fill(0);
+    out[0] = f / aspect;
+    out[5] = f;
+    out[10] = (far + near) * nf;
+    out[11] = -1;
+    out[14] = 2 * far * near * nf;
+    return out;
+  },
+  ortho(out, l, r, b, t, n, f) {
+    const lr = 1 / (l - r), bt = 1 / (b - t), nf = 1 / (n - f);
+    out.fill(0);
+    out[0] = -2 * lr;
+    out[5] = -2 * bt;
+    out[10] = 2 * nf;
+    out[12] = (l + r) * lr;
+    out[13] = (t + b) * bt;
+    out[14] = (f + n) * nf;
+    out[15] = 1;
+    return out;
+  },
+  lookAt(out, eye, center, up) {
+    let zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
+    let len = Math.hypot(zx, zy, zz) || 1;
+    zx /= len; zy /= len; zz /= len;
+
+    let xx = up[1] * zz - up[2] * zy;
+    let xy = up[2] * zx - up[0] * zz;
+    let xz = up[0] * zy - up[1] * zx;
+    len = Math.hypot(xx, xy, xz) || 1;
+    xx /= len; xy /= len; xz /= len;
+
+    const yx = zy * xz - zz * xy;
+    const yy = zz * xx - zx * xz;
+    const yz = zx * xy - zy * xx;
+
+    out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+    out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+    out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+    out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+    out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+    out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+    out[15] = 1;
+    return out;
+  },
+  // Compose matrix from position (px,py,pz), Euler YXZ (rx,ry,rz), scale (sx,sy,sz)
+  fromTRS(out, px, py, pz, rx, ry, rz, sx = 1, sy = 1, sz = 1) {
+    const cx = Math.cos(rx), sxr = Math.sin(rx);
+    const cy = Math.cos(ry), syr = Math.sin(ry);
+    const cz = Math.cos(rz), szr = Math.sin(rz);
+
+    // R = Ry * Rx * Rz
+    const r00 = cy * cz + syr * sxr * szr;
+    const r01 = cz * syr * sxr - cy * szr;
+    const r02 = cx * syr;
+
+    const r10 = cx * szr;
+    const r11 = cx * cz;
+    const r12 = -sxr;
+
+    const r20 = cy * sxr * szr - cz * syr;
+    const r21 = cy * cz * sxr + syr * szr;
+    const r22 = cy * cx;
+
+    out[0] = r00 * sx; out[1] = r10 * sx; out[2] = r20 * sx; out[3] = 0;
+    out[4] = r01 * sy; out[5] = r11 * sy; out[6] = r21 * sy; out[7] = 0;
+    out[8] = r02 * sz; out[9] = r12 * sz; out[10] = r22 * sz; out[11] = 0;
+    out[12] = px;      out[13] = py;      out[14] = pz;      out[15] = 1;
+    return out;
+  },
+  invert(out, a) {
+    const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3],
+          a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7],
+          a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11],
+          a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+    const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10,
+          b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11,
+          b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12,
+          b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30,
+          b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31,
+          b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
+    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if (!det) return null;
+    det = 1.0 / det;
+    out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det;
+    out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+    out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det;
+    out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+    out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det;
+    out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+    out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det;
+    out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+    out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det;
+    out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+    out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det;
+    out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+    out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det;
+    out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+    out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det;
+    out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+    return out;
+  }
+};
+
+// ============================================================
+// WebGL2 Program & FBO Helpers
+// ============================================================
+function createProgram(gl, vsSrc, fsSrc, label = '') {
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      const info = gl.getShaderInfoLog(s);
+      console.error(`Shader compile error [${label}]:`, info);
+      throw new Error(`Shader error [${label}]: ${info}`);
+    }
+    return s;
+  }
+  const vs = compile(gl.VERTEX_SHADER, vsSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    const info = gl.getProgramInfoLog(prog);
+    console.error(`Program link error [${label}]:`, info);
+    throw new Error(`Link error [${label}]: ${info}`);
+  }
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+
+  const uniforms = {};
+  const count = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < count; i++) {
+    const u = gl.getActiveUniform(prog, i);
+    if (u) uniforms[u.name] = gl.getUniformLocation(prog, u.name);
+  }
+  return { prog, u: uniforms };
+}
+
+function createShadowFBO(gl, size) {
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  const depthTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, depthTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { fbo, depthTex, size };
+}
+
+function createReflectionFBO(gl, w, h) {
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+
+  const colorTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, colorTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+
+  const depthRB = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, depthRB);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRB);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { fbo, colorTex, depthRB, w, h };
+}
+
+// ============================================================
+// Procedural MeshBuilder
+// Interleaved vertex: [px,py,pz, nx,ny,nz, cr,cg,cb, emissive, rough, sway] (12 floats)
+// ============================================================
+class MeshBuilder {
+  constructor() {
+    this.verts = [];
+    this.indices = [];
+  }
+
+  pushVert(px, py, pz, nx, ny, nz, col, meta) {
+    const idx = this.verts.length / 12;
+    this.verts.push(
+      px, py, pz,
+      nx, ny, nz,
+      col[0], col[1], col[2],
+      meta ? meta[0] : 0.0,
+      meta ? meta[1] : 0.75,
+      meta ? meta[2] : 0.0
+    );
+    return idx;
+  }
+
+  addTri(p0, p1, p2, col, meta = null) {
+    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+    const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    const i0 = this.pushVert(p0[0], p0[1], p0[2], nx, ny, nz, col, meta);
+    const i1 = this.pushVert(p1[0], p1[1], p1[2], nx, ny, nz, col, meta);
+    const i2 = this.pushVert(p2[0], p2[1], p2[2], nx, ny, nz, col, meta);
+    this.indices.push(i0, i1, i2);
+  }
+
+  addQuad(p0, p1, p2, p3, col, meta = null) {
+    const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+    const vx = p3[0] - p0[0], vy = p3[1] - p0[1], vz = p3[2] - p0[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    const i0 = this.pushVert(p0[0], p0[1], p0[2], nx, ny, nz, col, meta);
+    const i1 = this.pushVert(p1[0], p1[1], p1[2], nx, ny, nz, col, meta);
+    const i2 = this.pushVert(p2[0], p2[1], p2[2], nx, ny, nz, col, meta);
+    const i3 = this.pushVert(p3[0], p3[1], p3[2], nx, ny, nz, col, meta);
+    this.indices.push(i0, i1, i2, i0, i2, i3);
+  }
+
+  // Transform a local point by rotation (rx, ry, rz) + translation (cx, cy, cz)
+  static xform(x, y, z, cx, cy, cz, rx, ry, rz) {
+    if (rz) {
+      const c = Math.cos(rz), s = Math.sin(rz);
+      const nx = x * c - y * s, ny = x * s + y * c;
+      x = nx; y = ny;
+    }
+    if (rx) {
+      const c = Math.cos(rx), s = Math.sin(rx);
+      const ny = y * c - z * s, nz = y * s + z * c;
+      y = ny; z = nz;
+    }
+    if (ry) {
+      const c = Math.cos(ry), s = Math.sin(ry);
+      const nx = x * c + z * s, nz = -x * s + z * c;
+      x = nx; z = nz;
+    }
+    return [x + cx, y + cy, z + cz];
+  }
+
+  addBox(cx, cy, cz, sx, sy, sz, col, meta = null, ry = 0, rx = 0, rz = 0) {
+    const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+    const pts = [
+      [-hx, -hy,  hz], [ hx, -hy,  hz], [ hx,  hy,  hz], [-hx,  hy,  hz], // front (+z)
+      [ hx, -hy, -hz], [-hx, -hy, -hz], [-hx,  hy, -hz], [ hx,  hy, -hz], // back (-z)
+    ].map(p => MeshBuilder.xform(p[0], p[1], p[2], cx, cy, cz, rx, ry, rz));
+    // Front, Back, Right, Left, Top, Bottom (CCW outward)
+    this.addQuad(pts[0], pts[1], pts[2], pts[3], col, meta);
+    this.addQuad(pts[4], pts[5], pts[6], pts[7], col, meta);
+    this.addQuad(pts[1], pts[4], pts[7], pts[2], col, meta);
+    this.addQuad(pts[5], pts[0], pts[3], pts[6], col, meta);
+    this.addQuad(pts[3], pts[2], pts[7], pts[6], col, meta);
+    this.addQuad(pts[5], pts[4], pts[1], pts[0], col, meta);
+  }
+
+  addCylinder(cx, cy, cz, rBot, rTop, h, segs, col, meta = null, ry = 0, rx = 0, rz = 0, capTop = true, capBot = true) {
+    const hy = h * 0.5;
+    const bot = [], top = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      bot.push(MeshBuilder.xform(ca * rBot, -hy, sa * rBot, cx, cy, cz, rx, ry, rz));
+      top.push(MeshBuilder.xform(ca * rTop,  hy, sa * rTop, cx, cy, cz, rx, ry, rz));
+    }
+    const cTop = MeshBuilder.xform(0, hy, 0, cx, cy, cz, rx, ry, rz);
+    const cBot = MeshBuilder.xform(0, -hy, 0, cx, cy, cz, rx, ry, rz);
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      // Side (CCW looking from outside)
+      this.addQuad(bot[j], bot[i], top[i], top[j], col, meta);
+      if (capTop && rTop > 0.0001) this.addTri(cTop, top[j], top[i], col, meta);
+      if (capBot && rBot > 0.0001) this.addTri(cBot, bot[i], bot[j], col, meta);
+    }
+  }
+
+  addSphere(cx, cy, cz, rx, ry, rz, segU, segV, col, meta = null, rotY = 0) {
+    const rings = [];
+    for (let v = 0; v <= segV; v++) {
+      const phi = (v / segV) * Math.PI;
+      const sp = Math.sin(phi), cp = Math.cos(phi);
+      const ring = [];
+      for (let u = 0; u < segU; u++) {
+        const th = (u / segU) * Math.PI * 2;
+        const lx = sp * Math.cos(th) * rx;
+        const ly = cp * ry;
+        const lz = sp * Math.sin(th) * rz;
+        const p = MeshBuilder.xform(lx, ly, lz, cx, cy, cz, 0, rotY, 0);
+        const nLen = Math.hypot(lx / (rx * rx + 1e-6), ly / (ry * ry + 1e-6), lz / (rz * rz + 1e-6)) || 1;
+        const nlx = (lx / (rx * rx + 1e-6)) / nLen;
+        const nly = (ly / (ry * ry + 1e-6)) / nLen;
+        const nlz = (lz / (rz * rz + 1e-6)) / nLen;
+        const np = MeshBuilder.xform(nlx, nly, nlz, 0, 0, 0, 0, rotY, 0);
+        ring.push(this.pushVert(p[0], p[1], p[2], np[0], np[1], np[2], col, meta));
+      }
+      rings.push(ring);
+    }
+    for (let v = 0; v < segV; v++) {
+      for (let u = 0; u < segU; u++) {
+        const u2 = (u + 1) % segU;
+        const a = rings[v][u], b = rings[v][u2], c = rings[v + 1][u2], d = rings[v + 1][u];
+        this.indices.push(a, b, c, a, c, d);
+      }
+    }
+  }
+
+  // Gabled Mediterranean terracotta roof centered at (cx, cy, cz) where cy is the eaves base
+  addGableRoof(cx, cy, cz, w, h, d, overhang, roofCol, gableCol, meta = null, ry = 0) {
+    const hw = w * 0.5 + overhang;
+    const hd = d * 0.5 + overhang;
+    const gw = w * 0.5;
+    const gd = d * 0.5;
+    const xf = (x, y, z) => MeshBuilder.xform(x, y, z, cx, cy, cz, 0, ry, 0);
+    // Roof slopes (with slight thickness)
+    const thick = 0.14;
+    const fl = xf(-hw, 0, hd), fr = xf(hw, 0, hd), bl = xf(-hw, 0, -hd), br = xf(hw, 0, -hd);
+    const rf = xf(0, h, hd), rb = xf(0, h, -hd);
+    const flU = xf(-hw, -thick, hd), frU = xf(hw, -thick, hd), blU = xf(-hw, -thick, -hd), brU = xf(hw, -thick, -hd);
+    const rfU = xf(0, h - thick, hd), rbU = xf(0, h - thick, -hd);
+
+    // Top slopes
+    this.addQuad(fl, rf, rb, bl, roofCol, meta);
+    this.addQuad(rf, fr, br, rb, scaleRGB(roofCol, 0.94), meta);
+    // Undersides
+    this.addQuad(blU, rbU, rfU, flU, scaleRGB(roofCol, 0.65), meta);
+    this.addQuad(rbU, brU, frU, rfU, scaleRGB(roofCol, 0.65), meta);
+    // Eave fascia
+    this.addQuad(flU, fl, bl, blU, scaleRGB(roofCol, 0.78), meta);
+    this.addQuad(brU, br, fr, frU, scaleRGB(roofCol, 0.78), meta);
+    this.addQuad(flU, rfU, rf, fl, scaleRGB(roofCol, 0.8), meta);
+    this.addQuad(rfU, frU, fr, rf, scaleRGB(roofCol, 0.8), meta);
+    this.addQuad(bl, rb, rbU, blU, scaleRGB(roofCol, 0.8), meta);
+    this.addQuad(rb, br, brU, rbU, scaleRGB(roofCol, 0.8), meta);
+
+    // Gable wall triangles (front & back)
+    const gfl = xf(-gw, 0, gd), gfr = xf(gw, 0, gd), grf = xf(0, h - 0.05, gd);
+    const gbl = xf(-gw, 0, -gd), gbr = xf(gw, 0, -gd), grb = xf(0, h - 0.05, -gd);
+    this.addTri(gfl, gfr, grf, gableCol, [0, 0.85, 0]);
+    this.addTri(gbr, gbl, grb, gableCol, [0, 0.85, 0]);
+
+    // Ridge beam tile cap
+    this.addBox(cx, cy + h + 0.04, cz, 0.2, 0.14, d + overhang * 2.02, scaleRGB(roofCol, 0.85), meta, ry);
+  }
+
+  upload(gl) {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this.verts), gl.STATIC_DRAW);
+
+    const ebo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    const useU32 = (this.verts.length / 12) > 65535;
+    gl.bufferData(
+      gl.ELEMENT_ARRAY_BUFFER,
+      useU32 ? new Uint32Array(this.indices) : new Uint16Array(this.indices),
+      gl.STATIC_DRAW
+    );
+
+    const stride = 12 * 4;
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, stride, 36);
+
+    gl.bindVertexArray(null);
+    return {
+      vao, vbo, ebo,
+      count: this.indices.length,
+      indexType: useU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
+    };
+  }
+}
+
+
+// ============================================================
+// 02_shaders.js — GLSL ES 3.00 Shaders (Shadow, Sky, Town, Ocean, FX)
+// ============================================================
+'use strict';
+
+const SHADER_COMMON_TONE = `
+vec3 acesToneMap(vec3 x) {
+  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+float hash31(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float noise3(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n000 = hash31(i + vec3(0,0,0)), n100 = hash31(i + vec3(1,0,0));
+  float n010 = hash31(i + vec3(0,1,0)), n110 = hash31(i + vec3(1,1,0));
+  float n001 = hash31(i + vec3(0,0,1)), n101 = hash31(i + vec3(1,0,1));
+  float n011 = hash31(i + vec3(0,1,1)), n111 = hash31(i + vec3(1,1,1));
+  return mix(
+    mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+    mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
+    f.z
+  );
+}
+`;
+
+// ------------------------------------------------------------
+// 1. Shadow Depth Pass Shader
+// ------------------------------------------------------------
+const SHADOW_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=3) in vec3 aMeta;
+uniform mat4 uLightVP;
+uniform mat4 uModel;
+uniform float uTime;
+uniform float uWind;
+void main() {
+  vec3 p = aPos;
+  if (aMeta.z > 0.001) {
+    float s = aMeta.z * uWind;
+    p.x += sin(uTime * 2.8 + p.y * 1.4 + p.z * 0.7) * s;
+    p.z += cos(uTime * 2.3 + p.x * 1.2) * s * 0.7;
+  }
+  gl_Position = uLightVP * uModel * vec4(p, 1.0);
+}`;
+
+const SHADOW_FS = `#version 300 es
+precision highp float;
+void main() {}
+`;
+
+// ------------------------------------------------------------
+// 2. Sky Dome Shader (Golden Hour -> Sunset -> Starry Night -> Dawn)
+// ------------------------------------------------------------
+const SKY_VS = `#version 300 es
+precision highp float;
+const vec2 POS[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+out vec2 vNdc;
+void main() {
+  vNdc = POS[gl_VertexID];
+  gl_Position = vec4(vNdc, 0.9999, 1.0);
+}`;
+
+const SKY_FS = `#version 300 es
+precision highp float;
+in vec2 vNdc;
+out vec4 fragColor;
+
+uniform mat4 uInvVP;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform vec3 uSkyZenith;
+uniform vec3 uSkyHorizon;
+uniform vec3 uSunColor;
+uniform float uNight;
+uniform float uStorm;
+uniform float uFlash;
+uniform float uTime;
+
+${SHADER_COMMON_TONE}
+
+float fbmCloud(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 4; i++) {
+    v += a * noise3(vec3(p, 0.3));
+    p = m * p * 2.05 + vec2(3.1, 1.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+void main() {
+  vec4 worldH = uInvVP * vec4(vNdc, 1.0, 1.0);
+  vec3 dir = normalize(worldH.xyz / worldH.w - uCamPos);
+  float elev = clamp(dir.y, -0.1, 1.0);
+
+  // Smooth horizon-to-zenith gradient
+  float hCurve = pow(1.0 - clamp(elev, 0.0, 1.0), 3.0);
+  vec3 col = mix(uSkyZenith, uSkyHorizon, hCurve);
+
+  // Warm sun glow & disc
+  float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+  float sunHalo = pow(sunAmt, 7.0) * 0.42 + pow(sunAmt, 64.0) * 0.65;
+  float sunDisc = smoothstep(0.9982, 0.9994, sunAmt) * (1.0 - uStorm * 0.85);
+  float sunVis = smoothstep(-0.08, 0.06, uSunDir.y);
+  col += uSunColor * (sunHalo * 0.85 + sunDisc * 4.2) * sunVis;
+
+  // Moon & twinkling stars at night
+  vec3 moonDir = normalize(vec3(-uSunDir.x * 0.8, max(0.28, -uSunDir.y * 0.75 + 0.18), -uSunDir.z * 0.8));
+  float moonAmt = max(dot(dir, moonDir), 0.0);
+  float moonDisc = smoothstep(0.9988, 0.9994, moonAmt);
+  float moonGlow = pow(moonAmt, 36.0) * 0.22;
+  col += vec3(0.75, 0.86, 1.0) * (moonDisc * 2.6 + moonGlow) * uNight * (1.0 - uStorm * 0.8);
+
+  if (uNight > 0.05 && dir.y > 0.03) {
+    vec3 starCell = floor(dir * 260.0);
+    float s = hash31(starCell);
+    if (s > 0.9955) {
+      float tw = 0.6 + 0.4 * sin(uTime * 2.5 + s * 200.0);
+      col += vec3(0.9, 0.94, 1.0) * tw * uNight * smoothstep(0.03, 0.25, dir.y) * (1.0 - uStorm * 0.9) * 1.4;
+    }
+  }
+
+  // Procedural drifting clouds
+  if (dir.y > 0.015) {
+    vec2 uv = dir.xz / (dir.y + 0.14) * 0.75 + vec2(uTime * (0.012 + uStorm * 0.05), uTime * 0.005);
+    float c = fbmCloud(uv);
+    float cloudMask = smoothstep(0.47 - uStorm * 0.22, 0.76 - uStorm * 0.15, c) * smoothstep(0.015, 0.18, dir.y);
+    vec3 cloudLit = mix(uSkyHorizon * 1.25 + uSunColor * 0.35 * sunVis, vec3(0.14, 0.17, 0.22), uStorm * 0.8);
+    vec3 cloudDark = mix(uSkyZenith * 0.85, vec3(0.07, 0.09, 0.12), uStorm * 0.85);
+    vec3 cloudCol = mix(cloudDark, cloudLit, smoothstep(0.35, 0.8, c) * (0.4 + 0.6 * pow(sunAmt, 2.0)));
+    cloudCol = mix(cloudCol, vec3(0.12, 0.16, 0.25), uNight * 0.75);
+    col = mix(col, cloudCol, cloudMask * (0.68 + uStorm * 0.25));
+  }
+
+  // Storm brooding tint & meteor impact flash
+  col = mix(col, vec3(0.09, 0.13, 0.14), uStorm * 0.52);
+  col += vec3(1.0, 0.78, 0.48) * uFlash * 2.8;
+
+  col = acesToneMap(col);
+  col = pow(col, vec3(1.0 / 2.2));
+  fragColor = vec4(col, 1.0);
+}`;
+
+// ------------------------------------------------------------
+// 3. Solid Town / Terrain / Dynamic Objects Shader
+// ------------------------------------------------------------
+const MAIN_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aColor;
+layout(location=3) in vec3 aMeta; // x=emissive, y=roughness, z=sway
+
+uniform mat4 uVP;
+uniform mat4 uModel;
+uniform mat4 uLightVP;
+uniform float uTime;
+uniform float uWind;
+uniform vec3 uQuakeOffset;
+uniform float uQuakeAmp;
+
+out vec3 vWorldPos;
+out vec3 vNorm;
+out vec3 vColor;
+out vec3 vMeta;
+out vec4 vShadowPos;
+
+void main() {
+  vec3 lp = aPos;
+  if (aMeta.z > 0.001) {
+    float s = aMeta.z * uWind;
+    lp.x += sin(uTime * 3.1 + lp.y * 1.3 + lp.z * 0.6) * s;
+    lp.z += cos(uTime * 2.5 + lp.x * 1.1) * s * 0.65;
+  }
+  vec4 wp = uModel * vec4(lp, 1.0);
+  // Subtle per-vertex seismic tremor during earthquake
+  if (uQuakeAmp > 0.001) {
+    wp.xyz += uQuakeOffset * (0.5 + 0.5 * clamp(wp.y * 0.08, 0.0, 1.0));
+  }
+  vWorldPos = wp.xyz;
+  vNorm = normalize(mat3(uModel) * aNorm);
+  vColor = aColor;
+  vMeta = aMeta;
+  vShadowPos = uLightVP * wp;
+  gl_Position = uVP * wp;
+}`;
+
+const MAIN_FS = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vNorm;
+in vec3 vColor;
+in vec3 vMeta;
+in vec4 vShadowPos;
+
+out vec4 fragColor;
+
+uniform sampler2D uShadowMap;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uSkyZenith;
+uniform vec3 uSkyHorizon;
+uniform float uNight;
+uniform float uStorm;
+uniform float uFlash;
+uniform float uClipY;      // > -900 when rendering reflection pass
+uniform float uCrack;      // 0..1 earthquake fracture darkening
+uniform float uWetLine;    // tsunami flood wetness line
+uniform vec3 uDynLightPos; // meteor fireball / crater glow
+uniform vec3 uDynLightCol; // intensity-scaled RGB
+uniform vec3 uLhPos;       // lighthouse lamp position
+uniform vec3 uLhDir;       // rotating beam direction
+uniform float uTime;
+
+${SHADER_COMMON_TONE}
+
+float calcShadow(vec4 sp, vec3 n, vec3 l) {
+  vec3 p = sp.xyz / sp.w * 0.5 + 0.5;
+  if (p.x < 0.01 || p.x > 0.99 || p.y < 0.01 || p.y > 0.99 || p.z > 0.995) return 1.0;
+  float ndl = max(dot(n, l), 0.0);
+  float bias = max(0.0018 * (1.0 - ndl), 0.00055);
+  vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
+  float occ = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float d = texture(uShadowMap, p.xy + vec2(x, y) * texel).r;
+      occ += (p.z - bias > d) ? 0.0 : 1.0;
+    }
+  }
+  return occ / 9.0;
+}
+
+void main() {
+  if (uClipY > -500.0 && vWorldPos.y < uClipY) discard;
+
+  vec3 N = normalize(vNorm);
+  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 L = normalize(uSunDir);
+
+  // Subtle handcrafted surface grain
+  float grain = noise3(vWorldPos * 2.4) * 0.09 - 0.045;
+  vec3 albedo = max(vColor * (1.0 + grain), vec3(0.005));
+
+  // Wet darkening below shoreline / tsunami flood line
+  float wet = 1.0 - smoothstep(uWetLine - 0.25, uWetLine + 0.35, vWorldPos.y);
+  albedo *= mix(1.0, 0.52, wet);
+  float rough = mix(clamp(vMeta.y, 0.08, 0.98), 0.14, wet);
+
+  // Earthquake cracks on buildings
+  if (uCrack > 0.01) {
+    float c1 = abs(noise3(vWorldPos * 1.9 + vec3(2.1)) - 0.5);
+    float c2 = abs(noise3(vWorldPos * 4.2 + vec3(7.3)) - 0.5);
+    float crackLine = 1.0 - smoothstep(0.015, 0.055 * uCrack + 0.015, min(c1, c2 * 1.2));
+    albedo = mix(albedo, vec3(0.03, 0.025, 0.02), crackLine * uCrack * 0.9);
+  }
+
+  // Sun / Moon lighting
+  float sunVis = smoothstep(-0.08, 0.08, uSunDir.y) * (1.0 - uStorm * 0.65);
+  float NdotL = max(dot(N, L), 0.0);
+  float shadow = mix(1.0, calcShadow(vShadowPos, N, L), sunVis);
+
+  // Specular (Blinn-Phong energy approx)
+  vec3 H = normalize(L + V);
+  float specPow = mix(96.0, 8.0, rough);
+  float spec = pow(max(dot(N, H), 0.0), specPow) * (1.0 - rough) * 0.45;
+
+  // Hemisphere ambient (sky top + warm bounce ground)
+  vec3 hemiTop = mix(uSkyZenith * 0.8 + uSkyHorizon * 0.45, vec3(0.11, 0.15, 0.22), uStorm * 0.6);
+  vec3 hemiBot = mix(vec3(0.24, 0.19, 0.15), vec3(0.04, 0.05, 0.08), uNight);
+  vec3 ambient = mix(hemiBot, hemiTop, N.y * 0.5 + 0.5) * (0.58 - uNight * 0.28);
+
+  // Subtle moonlight at night
+  vec3 moonDir = normalize(vec3(-L.x * 0.8, 0.48, -L.z * 0.8));
+  float moonDiff = max(dot(N, moonDir), 0.0) * uNight * (1.0 - uStorm * 0.7);
+  vec3 moonLight = vec3(0.16, 0.23, 0.38) * moonDiff;
+
+  vec3 lit = albedo * (ambient + moonLight + uSunColor * NdotL * shadow * sunVis * 1.65)
+           + uSunColor * spec * shadow * sunVis;
+
+  // Dynamic point light (meteor fireball / crater glow)
+  if (dot(uDynLightCol, uDynLightCol) > 0.0001) {
+    vec3 dVec = uDynLightPos - vWorldPos;
+    float d2 = dot(dVec, dVec) + 12.0;
+    vec3 dDir = normalize(dVec);
+    float dNdl = max(dot(N, dDir), 0.0);
+    lit += albedo * uDynLightCol * (dNdl * 0.85 + 0.22) * (140.0 / d2);
+  }
+
+  // Night warm town glow bounce & lighthouse sweep
+  if (uNight > 0.05) {
+    vec3 toLh = vWorldPos - uLhPos;
+    float lhDist = length(toLh);
+    if (lhDist < 42.0) {
+      float cone = pow(max(dot(normalize(toLh), normalize(uLhDir)), 0.0), 18.0);
+      lit += albedo * vec3(1.0, 0.88, 0.55) * cone * (1.0 - lhDist / 42.0) * uNight * 2.2;
+    }
+  }
+
+  // Emissive surfaces:
+  // vMeta.x > 0 => windows & street lamps (light up smoothly at dusk/night)
+  // vMeta.x < 0 => always-glowing (fireball, crater lava, lighthouse core)
+  if (vMeta.x > 0.01) {
+    float flick = 0.92 + 0.08 * sin(uTime * 1.7 + vWorldPos.x * 3.1 + vWorldPos.z * 2.7);
+    lit += vColor * vMeta.x * uNight * 3.4 * flick;
+  } else if (vMeta.x < -0.01) {
+    lit += vColor * (-vMeta.x) * 3.2;
+  }
+
+  // Meteor impact screen flash bounce
+  lit += albedo * vec3(1.0, 0.78, 0.45) * uFlash * 2.4;
+
+  // Atmospheric haze toward horizon
+  float dist = length(uCamPos - vWorldPos);
+  float fogAmt = 1.0 - exp(-pow(max(dist - 28.0, 0.0) * (0.0052 + uStorm * 0.0042), 1.65));
+  vec3 fogCol = mix(uSkyHorizon, vec3(0.11, 0.14, 0.16), uStorm * 0.65);
+  lit = mix(lit, fogCol, clamp(fogAmt, 0.0, 0.85));
+
+  lit = acesToneMap(lit);
+  lit = pow(lit, vec3(1.0 / 2.2));
+  fragColor = vec4(lit, 1.0);
+}`;
+
+// ------------------------------------------------------------
+// 4. Realistic Ocean Shader (Waves, Planar Reflection, Foam, Tsunami, Glints)
+// ------------------------------------------------------------
+const WATER_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 aXZ;
+layout(location=1) in float aBedY;
+
+uniform mat4 uVP;
+uniform float uTime;
+uniform float uStorm;
+// Tsunami uniforms: x=active(0/1), y=t (seconds), z=drawback, w=waveZ
+uniform vec4 uTsunami;
+// Tsunami extra: x=waveHeight, y=waveWidth, z=floodLevel, w=quakeSlosh
+uniform vec4 uTsunami2;
+// Meteor ripple: x=cx, y=cz, z=radius, w=amp
+uniform vec4 uRipple;
+// Tornado funnel: x=tx, y=tz, z=active, w=radius
+uniform vec4 uTornado;
+
+out vec3 vWorldPos;
+out vec3 vWaveNorm;
+out float vDepth;
+out float vFoamFactor;
+out vec4 vClipPos;
+
+float waveDisp(vec2 p, float t, float storm) {
+  float amp = 1.0 + storm * 1.55;
+  float h = 0.0;
+  h += sin(dot(p, vec2(0.28, 0.52)) + t * 1.65) * 0.14 * amp;
+  h += sin(dot(p, vec2(-0.44, 0.34)) + t * 2.15) * 0.09 * amp;
+  h += sin(dot(p, vec2(0.68, -0.25)) + t * 2.7) * 0.05 * amp;
+  h += sin(dot(p, vec2(-0.18, 0.88)) + t * 3.3) * 0.035 * amp;
+  return h;
+}
+
+float evalWaterY(vec2 p, float bedY, out float crestFoam) {
+  crestFoam = 0.0;
+  float h = waveDisp(p, uTime, uStorm);
+
+  // Earthquake harbor seiche sloshing
+  if (uTsunami2.w > 0.001) {
+    h += sin(p.x * 0.35 + uTime * 5.2) * cos(p.y * 0.28 - uTime * 4.1) * 0.55 * uTsunami2.w;
+    crestFoam += uTsunami2.w * 0.3;
+  }
+
+  // Meteor radial water shockwave
+  if (uRipple.w > 0.001) {
+    float d = length(p - uRipple.xy);
+    float ring = exp(-pow((d - uRipple.z) * 0.22, 2.0));
+    h += sin((d - uRipple.z) * 0.85) * ring * uRipple.w * 2.2;
+    crestFoam += ring * uRipple.w * 0.9;
+  }
+
+  // Tornado waterspout swirl & depression
+  if (uTornado.z > 0.01) {
+    float td = length(p - uTornado.xy);
+    float rim = exp(-pow((td - uTornado.w * 0.9) * 0.35, 2.0));
+    float dip = exp(-pow(td / max(uTornado.w * 0.7, 1.0), 2.0));
+    h += (rim * 1.6 - dip * 1.1) * uTornado.z;
+    crestFoam += (rim + dip) * uTornado.z * 1.1;
+  }
+
+  // Tsunami pullback + towering cresting wave + street flood
+  if (uTsunami.x > 0.5) {
+    float drawback = uTsunami.z;
+    float waveZ = uTsunami.w;
+    float waveH = uTsunami2.x;
+    float waveW = uTsunami2.y;
+    float flood = uTsunami2.z;
+
+    // Drawback pulls sea down strongest in the harbor
+    float bayMask = 1.0 - smoothstep(8.0, 52.0, p.y);
+    h -= drawback * bayMask;
+
+    // Towering asymmetric tsunami wall rolling from +z toward -z
+    float dz = p.y - waveZ;
+    // Steep front face (dz < 0), gentler trailing surge (dz > 0)
+    float wScale = (dz < 0.0) ? (waveW * 0.45) : (waveW * 1.35);
+    float bell = exp(-pow(dz / max(wScale, 1.0), 2.0));
+    // Slight arc wrapping into the horseshoe bay
+    float xFocus = 1.0 - 0.22 * smoothstep(14.0, 48.0, abs(p.x));
+    float wall = bell * waveH * xFocus;
+
+    // Surging flood sheet trailing behind the wave crest
+    float behind = smoothstep(waveZ - 3.0, waveZ + 12.0, p.y);
+    float surge = flood * behind * smoothstep(-24.0, 10.0, p.y);
+
+    h += wall + surge;
+    crestFoam += clamp((wall / max(waveH, 0.1)) * 1.15 + surge * 0.22, 0.0, 1.3);
+  }
+
+  return h;
+}
+
+void main() {
+  float foam0 = 0.0;
+  float y0 = evalWaterY(aXZ, aBedY, foam0);
+  float eps = 0.65;
+  float fTmp;
+  float yX = evalWaterY(aXZ + vec2(eps, 0.0), aBedY, fTmp);
+  float yZ = evalWaterY(aXZ + vec2(0.0, eps), aBedY, fTmp);
+  vec3 n = normalize(vec3(y0 - yX, eps, y0 - yZ));
+
+  // Push vertices slightly downward when dry (seabed exposed during drawback or inland hills)
+  float depth = y0 - aBedY;
+  vec3 wp = vec3(aXZ.x, y0, aXZ.y);
+
+  vWorldPos = wp;
+  vWaveNorm = n;
+  vDepth = depth;
+  vFoamFactor = foam0;
+  vClipPos = uVP * vec4(wp, 1.0);
+  gl_Position = vClipPos;
+}`;
+
+const WATER_FS = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vWaveNorm;
+in float vDepth;
+in float vFoamFactor;
+in vec4 vClipPos;
+
+out vec4 fragColor;
+
+uniform sampler2D uReflTex;
+uniform vec3 uCamPos;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uSkyZenith;
+uniform vec3 uSkyHorizon;
+uniform float uNight;
+uniform float uStorm;
+uniform float uFlash;
+uniform float uTime;
+uniform vec3 uDynLightPos;
+uniform vec3 uDynLightCol;
+uniform vec3 uLhPos;
+uniform vec3 uLhDir;
+
+${SHADER_COMMON_TONE}
+
+void main() {
+  // Discard dry land / exposed seabed cleanly
+  if (vDepth < -0.02) discard;
+
+  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 L = normalize(uSunDir);
+
+  // Animated fine ripple normals for sparkling water facets
+  vec2 wp = vWorldPos.xz;
+  float r1 = noise3(vec3(wp * 0.65 + vec2(uTime * 0.45, uTime * 0.25), uTime * 0.35));
+  float r2 = noise3(vec3(wp * 1.45 - vec2(uTime * 0.32, -uTime * 0.55), uTime * 0.5));
+  float r3 = noise3(vec3(wp * 3.1 + vec2(-uTime * 0.6, uTime * 0.4), uTime * 0.7));
+  vec3 ripple = vec3((r1 - 0.5) * 0.22 + (r2 - 0.5) * 0.16 + (r3 - 0.5) * 0.09, 0.0,
+                     (r2 - 0.5) * 0.22 - (r1 - 0.5) * 0.16 + (r3 - 0.5) * 0.09);
+  vec3 N = normalize(vWaveNorm + ripple * (1.0 + uStorm * 0.7));
+
+  // Beer-Lambert shallow turquoise to deep Mediterranean navy
+  float shallow = exp(-max(vDepth, 0.0) * 0.65);
+  vec3 shallowCol = mix(vec3(0.06, 0.48, 0.48), vec3(0.02, 0.10, 0.15), uNight * 0.85);
+  vec3 deepCol    = mix(vec3(0.012, 0.095, 0.185), vec3(0.005, 0.022, 0.055), uNight * 0.85);
+  vec3 waterBody  = mix(deepCol, shallowCol, shallow);
+  waterBody = mix(waterBody, vec3(0.04, 0.08, 0.10), uStorm * 0.6);
+
+  // Planar Reflection of Town & Sky
+  vec2 ndc = vClipPos.xy / vClipPos.w;
+  vec2 reflUV = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  reflUV += N.xz * (0.042 + uStorm * 0.025);
+  reflUV = clamp(reflUV, vec2(0.003), vec2(0.997));
+  vec3 reflSample = texture(uReflTex, reflUV).rgb;
+  // Convert sampled sRGB reflection back to linear for physical blending
+  vec3 reflCol = pow(reflSample, vec3(2.2));
+
+  // Fresnel reflection weight
+  float ndv = clamp(dot(N, V), 0.0, 1.0);
+  float fresnel = 0.04 + 0.92 * pow(1.0 - ndv, 4.2);
+
+  vec3 col = mix(waterBody, reflCol, clamp(fresnel * 1.08, 0.08, 0.92));
+
+  // Crisp sun & moon glints across wave facets
+  float sunVis = smoothstep(-0.08, 0.08, uSunDir.y) * (1.0 - uStorm * 0.75);
+  vec3 H = normalize(L + V);
+  float glintSharp = pow(max(dot(N, H), 0.0), 220.0) * 3.8;
+  float glintBroad = pow(max(dot(N, H), 0.0), 28.0) * 0.42;
+  col += uSunColor * (glintSharp + glintBroad) * sunVis;
+
+  // Moon shimmer at night
+  vec3 moonDir = normalize(vec3(-L.x * 0.8, 0.42, -L.z * 0.8));
+  vec3 Hm = normalize(moonDir + V);
+  float mGlint = pow(max(dot(N, Hm), 0.0), 110.0) * 1.4 * uNight * (1.0 - uStorm * 0.75);
+  col += vec3(0.65, 0.82, 1.0) * mGlint;
+
+  // Lighthouse beam shimmer on the water at dusk/night!
+  if (uNight > 0.05) {
+    vec2 toW = vWorldPos.xz - uLhPos.xz;
+    float lhD = length(toW);
+    if (lhD > 1.5 && lhD < 52.0) {
+      float align = pow(max(dot(normalize(toW), normalize(uLhDir.xz)), 0.0), 22.0);
+      float sparkle = 0.45 + 0.55 * pow(max(r2, r3), 2.0);
+      col += vec3(1.0, 0.90, 0.55) * align * sparkle * (1.0 - lhD / 52.0) * uNight * 1.85;
+    }
+  }
+
+  // Dynamic meteor glow reflection on water
+  if (dot(uDynLightCol, uDynLightCol) > 0.0001) {
+    vec3 dv = uDynLightPos - vWorldPos;
+    float d2 = dot(dv, dv) + 18.0;
+    vec3 Hd = normalize(normalize(dv) + V);
+    float dSpec = pow(max(dot(N, Hd), 0.0), 32.0);
+    col += uDynLightCol * (0.25 + dSpec * 2.2) * (120.0 / d2);
+  }
+
+  // Shoreline, rock & tsunami crest foam
+  float foamNoise = noise3(vec3(wp * 0.95 + vec2(uTime * 0.2, -uTime * 0.35), uTime * 0.25));
+  float shoreBand = 1.0 - smoothstep(0.0, 1.25, vDepth);
+  float lapWave = smoothstep(0.32, 0.78, sin(vDepth * 7.0 - uTime * 2.6 + foamNoise * 4.5) * 0.5 + 0.5);
+  float shoreFoam = shoreBand * (0.55 + 0.45 * lapWave) * smoothstep(0.18, 0.62, foamNoise + shoreBand * 0.65);
+  float waveCrestFoam = clamp(vFoamFactor * (0.5 + 0.65 * foamNoise), 0.0, 1.0);
+  float totalFoam = clamp(max(shoreFoam, waveCrestFoam), 0.0, 0.96);
+
+  vec3 foamCol = mix(vec3(0.95, 0.96, 0.98) * (0.5 + 0.7 * sunVis + 0.15), vec3(0.32, 0.39, 0.50), uNight * 0.75);
+  foamCol += uSunColor * 0.25 * sunVis;
+  col = mix(col, foamCol, totalFoam);
+
+  // Impact flash
+  col += vec3(1.0, 0.8, 0.5) * uFlash * 1.8;
+
+  // Atmospheric horizon haze
+  float dist = length(uCamPos - vWorldPos);
+  float fogAmt = 1.0 - exp(-pow(max(dist - 28.0, 0.0) * (0.0052 + uStorm * 0.0042), 1.65));
+  vec3 fogCol = mix(uSkyHorizon, vec3(0.11, 0.14, 0.16), uStorm * 0.65);
+  col = mix(col, fogCol, clamp(fogAmt, 0.0, 0.90));
+
+  // Soft shoreline edge alpha
+  float alpha = clamp(smoothstep(-0.02, 0.22, vDepth) + totalFoam * 0.75, 0.0, 0.97);
+  col = acesToneMap(col);
+  col = pow(col, vec3(1.0 / 2.2));
+  fragColor = vec4(col, alpha);
+}`;
+
+// ------------------------------------------------------------
+// 5. Volumetric FX Shader (Lighthouse Beam, Tornado Funnel, Shockwave)
+// ------------------------------------------------------------
+const FX_VS = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aColor;
+layout(location=3) in vec3 aMeta;
+
+uniform mat4 uVP;
+uniform mat4 uModel;
+uniform float uTime;
+uniform int uMode; // 0=beam, 1=tornado, 2=shockwave
+
+out vec3 vLocalPos;
+out vec3 vWorldPos;
+out vec3 vNorm;
+out vec3 vColor;
+
+void main() {
+  vec3 p = aPos;
+  if (uMode == 1) {
+    // Twisting organic S-curve sway on tornado funnel
+    float h = clamp(p.y / 26.0, 0.0, 1.0);
+    float ang = uTime * 7.5 + h * 11.0;
+    p.x += sin(uTime * 2.4 + h * 4.5) * (1.2 * h * (1.0 - h * 0.35)) + cos(ang) * 0.22 * (0.3 + h);
+    p.z += cos(uTime * 2.0 + h * 4.0) * (1.2 * h * (1.0 - h * 0.35)) + sin(ang) * 0.22 * (0.3 + h);
+  }
+  vec4 wp = uModel * vec4(p, 1.0);
+  vLocalPos = aPos;
+  vWorldPos = wp.xyz;
+  vNorm = normalize(mat3(uModel) * aNorm);
+  vColor = aColor;
+  gl_Position = uVP * wp;
+}`;
+
+const FX_FS = `#version 300 es
+precision highp float;
+precision highp int;
+in vec3 vLocalPos;
+in vec3 vWorldPos;
+in vec3 vNorm;
+in vec3 vColor;
+out vec4 fragColor;
+
+uniform vec3 uCamPos;
+uniform float uTime;
+uniform float uAlpha;
+uniform int uMode;
+
+${SHADER_COMMON_TONE}
+
+void main() {
+  vec3 N = normalize(vNorm);
+  vec3 V = normalize(uCamPos - vWorldPos);
+  float edge = abs(dot(N, V));
+
+  if (uMode == 0) {
+    // Lighthouse sweeping volumetric light cone
+    float along = clamp(vLocalPos.z / 30.0, 0.0, 1.0);
+    float fade = pow(1.0 - along, 1.7) * pow(edge, 1.25);
+    vec3 col = vec3(1.0, 0.92, 0.62) * 1.4;
+    fragColor = vec4(col, fade * uAlpha * 0.42);
+  } else if (uMode == 1) {
+    // Swirling tornado vortex bands
+    float h = clamp(vLocalPos.y / 26.0, 0.0, 1.0);
+    float theta = atan(vLocalPos.z, vLocalPos.x);
+    float swirl = noise3(vec3(theta * 2.2 - uTime * 8.5 + h * 9.0, h * 5.0 - uTime * 3.5, 1.5));
+    float swirl2 = noise3(vec3(theta * 4.5 - uTime * 12.0 + h * 14.0, h * 9.0 - uTime * 5.0, 4.2));
+    float dens = (0.48 + 0.52 * swirl * 0.65 + 0.35 * swirl2) * pow(edge, 0.55);
+    vec3 baseCol = mix(vec3(0.26, 0.24, 0.22), vec3(0.14, 0.17, 0.19), h);
+    vec3 col = mix(baseCol, vec3(0.42, 0.44, 0.46), swirl2 * 0.45);
+    float a = clamp(dens * uAlpha * smoothstep(0.0, 0.06, h) * (1.0 - smoothstep(0.85, 1.0, h)), 0.0, 0.86);
+    fragColor = vec4(col, a);
+  } else {
+    // Expanding shockwave ring
+    float glow = 0.55 + 0.45 * edge;
+    fragColor = vec4(vColor * 1.6, uAlpha * glow);
+  }
+}`;
+
+// ------------------------------------------------------------
+// 6. Instanced Soft Billboard Particle Shader
+// ------------------------------------------------------------
+const PARTICLE_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 aCorner;      // quad [-1..1]
+layout(location=1) in vec4 aPosSize;     // xyz = world pos, w = size
+layout(location=2) in vec4 aColAlpha;    // rgb = color, w = alpha
+
+uniform mat4 uVP;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+
+out vec2 vUV;
+out vec4 vColAlpha;
+
+void main() {
+  vec3 wp = aPosSize.xyz + (uCamRight * aCorner.x + uCamUp * aCorner.y) * aPosSize.w;
+  vUV = aCorner;
+  vColAlpha = aColAlpha;
+  gl_Position = uVP * vec4(wp, 1.0);
+}`;
+
+const PARTICLE_FS = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in vec4 vColAlpha;
+out vec4 fragColor;
+
+void main() {
+  float r2 = dot(vUV, vUV);
+  if (r2 > 1.0) discard;
+  float soft = pow(1.0 - r2, 1.85);
+  fragColor = vec4(vColAlpha.rgb, vColAlpha.a * soft);
+}`;
+
+
+// ============================================================
+// 03_world.js — Horseshoe Harbor Terrain, Ocean Mesh & Water Physics
+// ============================================================
+'use strict';
+
+const WORLD = {
+  sizeX: 140,
+  sizeZ: 130,
+  minX: -70,
+  maxX: 70,
+  minZ: -55,
+  maxZ: 75,
+  // Dynamic crater & earthquake fissures
+  craterActive: false,
+  craterX: 3.5,
+  craterZ: -13.5,
+  craterR: 7.8,
+  craterDepth: 3.1,
+  craterHeat: 0.0,
+  fissureAmt: 0.0,
+
+  // Coastal road waypoints (smooth Catmull-Rom path along the waterfront/mid-terrace)
+  roadPoints: [
+    [35.0, 14.0],
+    [27.5, 11.5],
+    [22.0,  5.0],
+    [17.0, -3.5],
+    [10.0, -9.5],
+    [ 0.0, -11.5],
+    [-10.5, -9.5],
+    [-17.8, -3.5],
+    [-22.5,  5.0],
+    [-26.5, 12.0],
+    [-35.0, 15.0],
+  ],
+};
+
+// Distance to coastal road polyline + parameter t
+function distToRoad(x, z) {
+  const pts = WORLD.roadPoints;
+  let minD = 1e9;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const ax = pts[i][0], az = pts[i][1];
+    const bx = pts[i + 1][0], bz = pts[i + 1][1];
+    const dx = bx - ax, dz = bz - az;
+    const l2 = dx * dx + dz * dz || 1;
+    const t = clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1);
+    const px = ax + dx * t, pz = az + dz * t;
+    const d = Math.hypot(x - px, z - pz);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+// Evaluate smooth Catmull-Rom position & heading along coastal road (u in [0, 1])
+function sampleRoad(u) {
+  const pts = WORLD.roadPoints;
+  const n = pts.length - 1;
+  const s = clamp(u, 0, 0.9999) * n;
+  const i = Math.floor(s);
+  const f = s - i;
+  const p0 = pts[Math.max(0, i - 1)];
+  const p1 = pts[i];
+  const p2 = pts[Math.min(n, i + 1)];
+  const p3 = pts[Math.min(n, i + 2)];
+  const f2 = f * f, f3 = f2 * f;
+  const cr = (a, b, c, d) => 0.5 * (
+    (2 * b) + (-a + c) * f + (2 * a - 5 * b + 4 * c - d) * f2 + (-a + 3 * b - 3 * c + d) * f3
+  );
+  const dcr = (a, b, c, d) => 0.5 * (
+    (-a + c) + 2 * (2 * a - 5 * b + 4 * c - d) * f + 3 * (-a + 3 * b - 3 * c + d) * f2
+  );
+  const x = cr(p0[0], p1[0], p2[0], p3[0]);
+  const z = cr(p0[1], p1[1], p2[1], p3[1]);
+  const tx = dcr(p0[0], p1[0], p2[0], p3[0]);
+  const tz = dcr(p0[1], p1[1], p2[1], p3[1]);
+  return { x, z, y: getTerrainHeight(x, z), yaw: Math.atan2(tx, tz) };
+}
+
+// Horseshoe bay radial coordinate: < 16.5 is harbor water, > 17.5 is land
+function getBayDistance(x, z) {
+  // Back semicircle around (0, 11)
+  if (z <= 11.0) {
+    return Math.hypot(x * 0.90, z - 11.0);
+  }
+  // Forward horseshoe arms hugging harbor mouth, fading to open ocean beyond z > 24
+  const armDist = Math.abs(x) * 0.90;
+  const mouthOpen = smoothstep(13.0, 27.5, z);
+  return lerp(armDist, armDist - 18.0, mouthOpen) - smoothstep(23.0, 34.0, z) * 14.0;
+}
+
+function isBeachZone(x, z) {
+  const r = getBayDistance(x, z);
+  return x > 2.0 && x < 21.0 && z > -10.0 && z < 11.5 && r > 15.2 && r < 22.2;
+}
+
+// Analytical + Noise Base Terrain Height (seabed + beach + promenade + hillside)
+function getBaseTerrainHeight(x, z) {
+  const r = getBayDistance(x, z);
+
+  // Subtle organic coastal rock & sand ripple noise
+  const nLarge = fbm2D(x * 0.045 + 11.3, z * 0.045 - 5.7, 3) - 0.5;
+  const nMed = fbm2D(x * 0.14 - 3.2, z * 0.14 + 8.1, 2) - 0.5;
+  const seabedRipple = Math.sin(x * 0.7 + z * 0.5 + nMed * 3.0) * 0.12;
+
+  let h;
+  if (r < 15.8) {
+    // Harbor seabed sloping down smoothly from shore to open sea
+    const t = clamp((15.8 - r) / 16.0, 0, 1);
+    h = -0.35 - t * 4.4 + seabedRipple + nLarge * 0.8;
+    // Open sea deepens further south
+    if (z > 22.0) h -= smoothstep(22.0, 48.0, z) * 2.2;
+  } else if (r < 21.5) {
+    // Transition zone: sandy beach on east inner cove, stone promenade quay on west/center
+    const u = (r - 15.8) / (21.5 - 15.8);
+    if (x > 2.2 && z > -9.5 && z < 12.0) {
+      // Gentle sandy crescent beach
+      const beachBlend = smoothstep(2.2, 6.0, x) * smoothstep(12.0, 8.0, z);
+      const beachH = lerp(-0.35, 1.85, Math.pow(u, 1.15)) + nMed * 0.14;
+      const quayH = lerp(-0.35, 1.88, smoothstep(0.0, 0.32, u));
+      h = lerp(quayH, beachH, beachBlend);
+    } else if (z > 12.0) {
+      // Rocky headlands
+      h = lerp(-0.35, 4.2, smoothstep(0.0, 0.85, u)) + nLarge * 2.4 + nMed * 0.75;
+    } else {
+      // Crisp waterfront stone promenade plateau at y ≈ 1.88
+      h = lerp(-0.35, 1.88, smoothstep(0.0, 0.28, u));
+    }
+  } else {
+    // Rising Mediterranean hillside behind the town
+    const up = r - 21.5;
+    const hillSlope = 1.88 + up * 0.42 + Math.pow(Math.max(0, up - 6.0), 1.28) * 0.16;
+    // Scenic backdrop mountain ridge further back (z < -26)
+    const ridgeBoost = smoothstep(-22.0, -48.0, z) * (6.5 + nLarge * 5.0);
+    // Natural rocky cliffs on outer left/right flanks
+    const flankRock = smoothstep(24.0, 45.0, Math.abs(x)) * (2.5 + nLarge * 3.5);
+    h = hillSlope + ridgeBoost + flankRock + nLarge * 2.2 + nMed * 0.45;
+  }
+
+  // Flatten the hilltop church square nicely around (0, -24.5)
+  const dChurch = Math.hypot(x - 0.0, z + 24.5);
+  if (dChurch < 8.5) {
+    const k = smoothstep(8.5, 4.2, dChurch);
+    h = lerp(h, 9.4, k);
+  }
+
+  // Smoothly level the coastal road bed so vehicles drive cleanly
+  const dRoad = distToRoad(x, z);
+  if (dRoad < 3.4 && r > 18.0) {
+    const kRoad = smoothstep(3.4, 1.5, dRoad);
+    // Target gentle coastal road elevation hugging contour
+    const roadTarget = clamp(2.15 + smoothstep(10.0, -12.0, z) * 1.15 + smoothstep(22.0, 34.0, Math.abs(x)) * 2.8, 2.0, 6.5);
+    h = lerp(h, roadTarget, kRoad * 0.78);
+  }
+
+  return h;
+}
+
+// Dynamic Terrain Height (includes Meteor Crater + Earthquake Fissures)
+function getTerrainHeight(x, z) {
+  let h = getBaseTerrainHeight(x, z);
+
+  if (WORLD.craterActive) {
+    const d = Math.hypot(x - WORLD.craterX, z - WORLD.craterZ);
+    const R = WORLD.craterR;
+    if (d < R * 1.65) {
+      const u = d / R;
+      if (u < 1.0) {
+        // Parabolic bowl
+        h -= WORLD.craterDepth * (1.0 - u * u) * (1.0 - u * u * 0.25);
+      }
+      // Raised ejecta rim right around u = 1.0
+      const rim = Math.exp(-Math.pow((u - 1.02) / 0.26, 2.0));
+      h += rim * 0.92;
+    }
+  }
+
+  if (WORLD.fissureAmt > 0.01) {
+    // Crack line snaking across the promenade & mid hillside
+    const fz = -6.5 + Math.sin(x * 0.22) * 3.2;
+    const fd = Math.abs(z - fz);
+    if (fd < 1.1 && x > -18 && x < 18) {
+      h -= (1.0 - fd / 1.1) * 0.65 * WORLD.fissureAmt;
+    }
+  }
+
+  return h;
+}
+
+// ============================================================
+// Synchronized CPU Water Height Evaluator (matches WATER_VS!)
+// ============================================================
+function getWaterHeight(x, z, time, dis) {
+  const storm = dis ? dis.storm : 0;
+  const amp = 1.0 + storm * 1.55;
+  let h = 0.0;
+  h += Math.sin(x * 0.28 + z * 0.52 + time * 1.65) * 0.14 * amp;
+  h += Math.sin(-x * 0.44 + z * 0.34 + time * 2.15) * 0.09 * amp;
+  h += Math.sin(x * 0.68 - z * 0.25 + time * 2.70) * 0.05 * amp;
+  h += Math.sin(-x * 0.18 + z * 0.88 + time * 3.30) * 0.035 * amp;
+
+  if (dis) {
+    if (dis.quakeSlosh > 0.001) {
+      h += Math.sin(x * 0.35 + time * 5.2) * Math.cos(z * 0.28 - time * 4.1) * 0.55 * dis.quakeSlosh;
+    }
+    if (dis.rippleAmp > 0.001) {
+      const d = Math.hypot(x - dis.rippleX, z - dis.rippleZ);
+      const ring = Math.exp(-Math.pow((d - dis.rippleR) * 0.22, 2.0));
+      h += Math.sin((d - dis.rippleR) * 0.85) * ring * dis.rippleAmp * 2.2;
+    }
+    if (dis.tornadoActive > 0.01) {
+      const td = Math.hypot(x - dis.tornadoX, z - dis.tornadoZ);
+      const rim = Math.exp(-Math.pow((td - dis.tornadoR * 0.9) * 0.35, 2.0));
+      const dip = Math.exp(-Math.pow(td / Math.max(dis.tornadoR * 0.7, 1.0), 2.0));
+      h += (rim * 1.6 - dip * 1.1) * dis.tornadoActive;
+    }
+    if (dis.tsunamiActive) {
+      const bayMask = smoothstep(52.0, 8.0, z);
+      h -= dis.tsunamiDrawback * bayMask;
+      const dz = z - dis.tsunamiWaveZ;
+      const wScale = (dz < 0) ? (dis.tsunamiWaveW * 0.45) : (dis.tsunamiWaveW * 1.35);
+      const bell = Math.exp(-Math.pow(dz / Math.max(wScale, 1.0), 2.0));
+      const xFocus = 1.0 - 0.22 * smoothstep(14.0, 48.0, Math.abs(x));
+      const wall = bell * dis.tsunamiWaveH * xFocus;
+      const behind = smoothstep(dis.tsunamiWaveZ - 3.0, dis.tsunamiWaveZ + 12.0, z);
+      const surge = dis.tsunamiFlood * behind * smoothstep(-24.0, 10.0, z);
+      h += wall + surge;
+    }
+  }
+  return h;
+}
+
+// ============================================================
+// Dynamic Terrain Mesh (Rebuilt instantaneously on Crater / Reset)
+// ============================================================
+class TerrainMesh {
+  constructor(gl) {
+    this.gl = gl;
+    this.nx = 128;
+    this.nz = 120;
+    this.vCount = (this.nx + 1) * (this.nz + 1);
+    this.verts = new Float32Array(this.vCount * 12);
+
+    const indices = [];
+    const stride = this.nx + 1;
+    for (let j = 0; j < this.nz; j++) {
+      for (let i = 0; i < this.nx; i++) {
+        const a = j * stride + i;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+    this.count = indices.length;
+
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+    this.vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this.verts.byteLength, gl.DYNAMIC_DRAW);
+
+    this.ebo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ebo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(indices), gl.STATIC_DRAW);
+
+    const bs = 12 * 4;
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, bs, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, bs, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, bs, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, bs, 36);
+    gl.bindVertexArray(null);
+
+    this.indexType = gl.UNSIGNED_INT;
+    this.rebuild();
+  }
+
+  rebuild() {
+    const gl = this.gl;
+    const nx = this.nx, nz = this.nz;
+    const heights = new Float32Array((nx + 1) * (nz + 1));
+
+    // Precompute linear palette colors
+    const cDeepSand   = hexRGB('#6c6352');
+    const cWetSand    = hexRGB('#b5986b');
+    const cBeachSand  = hexRGB('#e5c78e');
+    const cCobble     = hexRGB('#c8beae');
+    const cRoad       = hexRGB('#7d7770');
+    const cGrass      = hexRGB('#6a8248');
+    const cOliveGrass = hexRGB('#546b3b');
+    const cRock       = hexRGB('#8c8276');
+    const cCliff      = hexRGB('#726960');
+    const cCharred    = hexRGB('#181412');
+    const cEmber      = hexRGB('#ff5514');
+
+    const dx = (WORLD.maxX - WORLD.minX) / nx;
+    const dz = (WORLD.maxZ - WORLD.minZ) / nz;
+
+    for (let j = 0; j <= nz; j++) {
+      const z = WORLD.minZ + j * dz;
+      for (let i = 0; i <= nx; i++) {
+        const x = WORLD.minX + i * dx;
+        heights[j * (nx + 1) + i] = getTerrainHeight(x, z);
+      }
+    }
+
+    let p = 0;
+    for (let j = 0; j <= nz; j++) {
+      const z = WORLD.minZ + j * dz;
+      for (let i = 0; i <= nx; i++) {
+        const x = WORLD.minX + i * dx;
+        const idx = j * (nx + 1) + i;
+        const h = heights[idx];
+
+        const hL = heights[j * (nx + 1) + Math.max(0, i - 1)];
+        const hR = heights[j * (nx + 1) + Math.min(nx, i + 1)];
+        const hD = heights[Math.max(0, j - 1) * (nx + 1) + i];
+        const hU = heights[Math.min(nz, j + 1) * (nx + 1) + i];
+        let nxv = (hL - hR) / (2 * dx);
+        let nyv = 1.0;
+        let nzv = (hD - hU) / (2 * dz);
+        const nl = Math.hypot(nxv, nyv, nzv) || 1;
+        nxv /= nl; nyv /= nl; nzv /= nl;
+
+        const rBay = getBayDistance(x, z);
+        const slope = 1.0 - nyv;
+        const nCol = noise2D(x * 0.22 + 3.1, z * 0.22 - 4.7);
+        let col = cGrass.slice();
+        let emissive = 0.0;
+        let rough = 0.85;
+
+        if (h < -0.5) {
+          // Seabed with gentle sandy/rocky variation (visible during Tsunami drawback!)
+          const deepT = clamp((-h - 0.5) / 4.2, 0, 1);
+          col = [
+            lerp(cWetSand[0], cDeepSand[0], deepT),
+            lerp(cWetSand[1], cDeepSand[1], deepT),
+            lerp(cWetSand[2], cDeepSand[2], deepT)
+          ];
+          if (slope > 0.14) {
+            col = [lerp(col[0], cCliff[0], 0.65), lerp(col[1], cCliff[1], 0.65), lerp(col[2], cCliff[2], 0.65)];
+          }
+          rough = 0.65;
+        } else if (isBeachZone(x, z) && h < 1.95) {
+          // Crescent sandy beach
+          const dry = smoothstep(-0.3, 0.55, h);
+          col = [
+            lerp(cWetSand[0], cBeachSand[0], dry),
+            lerp(cWetSand[1], cBeachSand[1], dry),
+            lerp(cWetSand[2], cBeachSand[2], dry)
+          ];
+          rough = 0.82;
+        } else if (rBay < 22.3 && z < 11.5 && h > 1.3 && h < 2.35 && slope < 0.15) {
+          // Stone promenade & waterfront quay paving
+          col = cCobble.slice();
+          rough = 0.72;
+        } else {
+          // Terraced hillside: Mediterranean olive grass + warm limestone cliffs
+          const gMix = smoothstep(0.25, 0.75, nCol);
+          col = [
+            lerp(cOliveGrass[0], cGrass[0], gMix),
+            lerp(cOliveGrass[1], cGrass[1], gMix),
+            lerp(cOliveGrass[2], cGrass[2], gMix)
+          ];
+          // Steep faces turn to coastal limestone rock
+          const rockMask = smoothstep(0.11, 0.28, slope) + smoothstep(2.2, 0.4, h) * 0.7;
+          const rk = clamp(rockMask, 0, 1);
+          const rCol = (h < 2.6) ? cCliff : cRock;
+          col = [lerp(col[0], rCol[0], rk), lerp(col[1], rCol[1], rk), lerp(col[2], rCol[2], rk)];
+
+          // Town courtyard / church square paving
+          const dChurch = Math.hypot(x, z + 24.5);
+          if (dChurch < 5.6) {
+            const pk = smoothstep(5.6, 3.8, dChurch);
+            col = [lerp(col[0], cCobble[0], pk), lerp(col[1], cCobble[1], pk), lerp(col[2], cCobble[2], pk)];
+          }
+        }
+
+        // Coastal road asphalt/cobble surface
+        const dRoad = distToRoad(x, z);
+        if (dRoad < 1.85 && h > 1.3) {
+          const rk = smoothstep(1.85, 1.25, dRoad);
+          col = [lerp(col[0], cRoad[0], rk), lerp(col[1], cRoad[1], rk), lerp(col[2], cRoad[2], rk)];
+          rough = lerp(rough, 0.78, rk);
+        }
+
+        // Earthquake fissure darkening
+        if (WORLD.fissureAmt > 0.01) {
+          const fz = -6.5 + Math.sin(x * 0.22) * 3.2;
+          const fd = Math.abs(z - fz);
+          if (fd < 1.0 && x > -18 && x < 18) {
+            const fk = (1.0 - fd / 1.0) * WORLD.fissureAmt;
+            col = [lerp(col[0], cCharred[0], fk), lerp(col[1], cCharred[1], fk), lerp(col[2], cCharred[2], fk)];
+          }
+        }
+
+        // Meteor crater scorch & glowing embers!
+        if (WORLD.craterActive) {
+          const cd = Math.hypot(x - WORLD.craterX, z - WORLD.craterZ);
+          const scorch = smoothstep(WORLD.craterR * 1.6, WORLD.craterR * 0.4, cd);
+          if (scorch > 0.001) {
+            col = [lerp(col[0], cCharred[0], scorch * 0.94), lerp(col[1], cCharred[1], scorch * 0.94), lerp(col[2], cCharred[2], scorch * 0.94)];
+            const coreHeat = smoothstep(WORLD.craterR * 0.85, 0.0, cd) * WORLD.craterHeat;
+            const vein = smoothstep(0.45, 0.82, noise2D(x * 1.1, z * 1.1));
+            const glow = coreHeat * (0.35 + 0.65 * vein);
+            if (glow > 0.04) {
+              col = [lerp(col[0], cEmber[0], glow), lerp(col[1], cEmber[1], glow), lerp(col[2], cEmber[2], glow)];
+              emissive = -glow * 1.35; // always-glowing hot crater!
+            }
+          }
+        }
+
+        this.verts[p++] = x; this.verts[p++] = h; this.verts[p++] = z;
+        this.verts[p++] = nxv; this.verts[p++] = nyv; this.verts[p++] = nzv;
+        this.verts[p++] = col[0]; this.verts[p++] = col[1]; this.verts[p++] = col[2];
+        this.verts[p++] = emissive; this.verts[p++] = rough; this.verts[p++] = 0.0;
+      }
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.verts);
+  }
+}
+
+// ============================================================
+// Ocean Grid Mesh (136x116 covering harbor, town flood zone & open sea to horizon)
+// ============================================================
+function createOceanMesh(gl) {
+  const nx = 136, nz = 116;
+  const minX = -150, maxX = 150, minZ = -26, maxZ = 155;
+  const verts = new Float32Array((nx + 1) * (nz + 1) * 3);
+  let p = 0;
+  for (let j = 0; j <= nz; j++) {
+    // Non-uniform z spacing: denser inside harbor & town (-26..42), stretching smoothly to horizon (155)
+    const v = j / nz;
+    const z = (v < 0.78)
+      ? lerp(minZ, 44.0, v / 0.78)
+      : lerp(44.0, maxZ, Math.pow((v - 0.78) / 0.22, 1.65));
+    for (let i = 0; i <= nx; i++) {
+      const u = i / nx;
+      // Denser across town & harbor (-42..42), stretching to distant horizon (-150..150)
+      let x;
+      if (u < 0.14) x = lerp(minX, -42.0, u / 0.14);
+      else if (u > 0.86) x = lerp(42.0, maxX, (u - 0.86) / 0.14);
+      else x = lerp(-42.0, 42.0, (u - 0.14) / 0.72);
+
+      const bedY = getBaseTerrainHeight(x, z);
+      verts[p++] = x;
+      verts[p++] = z;
+      verts[p++] = bedY;
+    }
+  }
+
+  const indices = [];
+  const stride = nx + 1;
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const a = j * stride + i;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+  const ebo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(indices), gl.STATIC_DRAW);
+
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 12, 8);
+  gl.bindVertexArray(null);
+
+  return { vao, vbo, ebo, count: indices.length, indexType: gl.UNSIGNED_INT };
+}
+
+
+// ============================================================
+// 04_town_builder.js — Handcrafted Seaside Town, Harbor, People & Life
+// ============================================================
+'use strict';
+
+function buildTownScene(gl) {
+  const rng = createRNG(20260404);
+  const staticMB = new MeshBuilder();
+
+  const entities = [];      // Dynamic rigid-body capable objects (houses, roofs, boats, trees, crates, umbrellas, vehicles, etc.)
+  const people = [];        // Articulated walking/sitting/unloading/running townspeople
+  const seagulls = [];      // Flapping circling seagulls
+  const chimneys = [];      // World coordinates emitting gentle chimney smoke
+  const streetLamps = [];   // Positions for glowing lamps
+  let bellTowerUpper = null;
+  let bellPendulum = null;
+  let lighthousePos = [-9.6, 1.7, 21.8];
+  let lighthouseLanternY = 12.0;
+
+  // Color Palette (Rich Sunlit Mediterranean Handcrafted Pastels)
+  const PAL = {
+    ochre:  ['#e5b363', '#dba14f', '#ecc278'],
+    coral:  ['#e67f67', '#dc6e58', '#eb937c'],
+    mint:   ['#89c5b1', '#77b6a1', '#9ed1be'],
+    sky:    ['#84b6db', '#71a5cd', '#9bc6e4'],
+    cream:  ['#efe5d2', '#e7dac2'],
+    roof:   ['#b85435', '#c8603c', '#a8492e', '#d06c44'],
+    shutter:['#42695b', '#3a5772', '#6e4e39', '#4a6b4e', '#7c483d'],
+    stone:  '#b8afa1',
+    stoneDk:'#8c8478',
+    wood:   '#8b6343',
+    woodDk: '#5e4029',
+    woodLt: '#b48a62',
+    iron:   '#2c2f34',
+    window: '#ffcf7a', // warm glowing golden night window
+    white:  '#f4f0e8',
+    red:    '#cc3d33',
+    navy:   '#284c73',
+    teal:   '#2d8285',
+    yellow: '#e7b83c',
+    foliage:['#4a6e37', '#5c7f43', '#6b8c4e'],
+    olive:  ['#6a7c52', '#7a8c62', '#5b6c46'],
+    flower: ['#d93b48', '#eb6890', '#f0a630', '#c8429e'],
+  };
+
+  function pick(arr) { return arr[Math.floor(rng() * arr.length)]; }
+
+  function addEntity(mesh, type, x, y, z, ry = 0, extra = {}) {
+    const e = {
+      mesh, type,
+      origPos: [x, y, z],
+      origRot: [0, ry, 0],
+      pos: [x, y, z],
+      rot: [0, ry, 0],
+      scale: extra.scale || [1, 1, 1],
+      vel: [0, 0, 0],
+      angVel: [0, 0, 0],
+      mass: extra.mass || 1.0,
+      radius: extra.radius || 1.2,
+      buoyancy: extra.buoyancy || 0.0,
+      dynamic: false,
+      visible: true,
+      crack: 0.0,
+      collapsed: false,
+      mat: M4.create(),
+      ...extra
+    };
+    M4.fromTRS(e.mat, x, y, z, 0, ry, 0, e.scale[0], e.scale[1], e.scale[2]);
+    entities.push(e);
+    return e;
+  }
+
+  // ============================================================
+  // 1. STATIC HARBOR INFRASTRUCTURE: Stone Pier, Seawall, Docks, Stairs, Rocks
+  // ============================================================
+  const colStone = hexRGB(PAL.stone);
+  const colStoneDk = hexRGB(PAL.stoneDk);
+  const colWood = hexRGB(PAL.wood);
+  const colWoodDk = hexRGB(PAL.woodDk);
+  const colWoodLt = hexRGB(PAL.woodLt);
+  const colWhite = hexRGB(PAL.white);
+  const colRed = hexRGB(PAL.red);
+  const colIron = hexRGB(PAL.iron);
+
+  // Curved Stone Seawall rim along west/center promenade
+  for (let i = 0; i <= 26; i++) {
+    const a = lerp(Math.PI * 0.98, Math.PI * 1.62, i / 26); // west headland around back cove to beach edge
+    const px = Math.cos(a) * 19.1 / 0.90;
+    const pz = 11.0 + Math.sin(a) * 19.1;
+    const ry = -a + Math.PI * 0.5;
+    staticMB.addBox(px, 0.75, pz, 2.3, 2.4, 1.2, colStone, [0, 0.85, 0], ry);
+    // Low stone parapet bollards every 3 segments
+    if (i % 3 === 0) {
+      staticMB.addBox(px, 2.15, pz, 0.42, 0.45, 0.42, colStoneDk, [0, 0.8, 0], ry);
+    }
+  }
+
+  // East rocky coastal retaining wall overlooking beach (where the CAT sits!)
+  const catWallPos = [19.6, 2.55, 5.8];
+  for (let i = 0; i < 7; i++) {
+    const t = i / 6;
+    const wx = lerp(17.8, 21.8, t);
+    const wz = lerp(1.5, 10.5, t);
+    const wy = getBaseTerrainHeight(wx, wz);
+    staticMB.addBox(wx, wy + 0.45, wz, 0.65, 1.15, 1.8, colStone, [0, 0.85, 0], -0.4);
+  }
+  const catWallY = getBaseTerrainHeight(catWallPos[0], catWallPos[2]) + 1.05;
+
+  // Stone Pier jutting out from West Headland to Lighthouse at (-9.6, 21.8)
+  const pierStart = [-27.5, 14.5], pierEnd = [-9.6, 21.8];
+  const pierAngle = Math.atan2(pierEnd[0] - pierStart[0], pierEnd[1] - pierStart[1]);
+  const pierLen = Math.hypot(pierEnd[0] - pierStart[0], pierEnd[1] - pierStart[1]);
+  const pierMidX = (pierStart[0] + pierEnd[0]) * 0.5;
+  const pierMidZ = (pierStart[1] + pierEnd[1]) * 0.5;
+  staticMB.addBox(pierMidX, 0.1, pierMidZ, 3.2, 3.3, pierLen + 2.2, colStone, [0, 0.85, 0], pierAngle);
+  // Pier parapet stones & end circular platform
+  staticMB.addCylinder(pierEnd[0], 0.15, pierEnd[1], 3.4, 3.1, 3.4, 14, colStone, [0, 0.85, 0]);
+  staticMB.addCylinder(pierEnd[0], 1.85, pierEnd[1], 3.15, 3.15, 0.25, 14, colStoneDk, [0, 0.82, 0]);
+
+  // Lighthouse at the end of the Stone Pier!
+  {
+    const lx = pierEnd[0], ly = 1.95, lz = pierEnd[1];
+    lighthousePos = [lx, ly, lz];
+    // Tapered alternating white & coral-red stone bands
+    staticMB.addCylinder(lx, ly + 1.3, lz, 1.55, 1.35, 2.6, 14, colWhite, [0, 0.78, 0]);
+    staticMB.addCylinder(lx, ly + 3.5, lz, 1.35, 1.18, 1.9, 14, colRed, [0, 0.75, 0]);
+    staticMB.addCylinder(lx, ly + 5.4, lz, 1.18, 1.02, 1.9, 14, colWhite, [0, 0.78, 0]);
+    staticMB.addCylinder(lx, ly + 7.2, lz, 1.02, 0.88, 1.7, 14, colRed, [0, 0.75, 0]);
+    // Gallery deck & iron railing
+    staticMB.addCylinder(lx, ly + 8.15, lz, 1.35, 1.35, 0.25, 14, colStoneDk, [0, 0.8, 0]);
+    for (let k = 0; k < 10; k++) {
+      const a = (k / 10) * Math.PI * 2;
+      staticMB.addCylinder(lx + Math.cos(a) * 1.25, ly + 8.65, lz + Math.sin(a) * 1.25, 0.04, 0.04, 0.8, 5, colIron, [0, 0.4, 0]);
+    }
+    // Glowing Lantern Room glass + central bright beacon core
+    staticMB.addCylinder(lx, ly + 9.0, lz, 0.82, 0.82, 1.45, 12, hexRGB('#ffe8a0'), [1.3, 0.15, 0]);
+    staticMB.addSphere(lx, ly + 9.0, lz, 0.42, 0.48, 0.42, 8, 6, hexRGB('#fff4c4'), [-1.4, 0.1, 0]);
+    // Red Cupola Roof & Spire
+    staticMB.addCylinder(lx, ly + 10.25, lz, 0.96, 0.06, 1.15, 12, colRed, [0, 0.55, 0]);
+    staticMB.addCylinder(lx, ly + 11.0, lz, 0.04, 0.02, 0.75, 6, colIron, [0, 0.4, 0]);
+    // Door at lighthouse base
+    staticMB.addBox(lx - 1.35, ly + 0.75, lz - 0.4, 0.4, 1.4, 0.72, colWoodDk, [0, 0.8, 0], 0.3);
+    lighthouseLanternY = ly + 9.0;
+  }
+
+  // Three Wooden Docks extending into the harbor
+  const docks = [
+    { x: -13.5, z: 3.5, len: 7.2, w: 2.1, ry: 0.95 },
+    { x: -6.0,  z: -4.8, len: 7.8, w: 2.2, ry: 0.32 },
+    { x:  1.8,  z: -5.8, len: 6.5, w: 1.9, ry: -0.15 },
+  ];
+  for (const dk of docks) {
+    const dx = Math.sin(dk.ry), dz = Math.cos(dk.ry);
+    const cx = dk.x + dx * dk.len * 0.5;
+    const cz = dk.z + dz * dk.len * 0.5;
+    // Deck planks
+    staticMB.addBox(cx, 0.68, cz, dk.w, 0.18, dk.len, colWood, [0, 0.85, 0], dk.ry);
+    // Side stringers
+    const px = Math.cos(dk.ry) * (dk.w * 0.42), pz = -Math.sin(dk.ry) * (dk.w * 0.42);
+    // Pilings & mooring bollards
+    const numPairs = 4;
+    for (let k = 0; k <= numPairs; k++) {
+      const f = k / numPairs;
+      const bx = dk.x + dx * dk.len * f;
+      const bz = dk.z + dz * dk.len * f;
+      staticMB.addCylinder(bx + px, -0.7, bz + pz, 0.14, 0.12, 3.1, 7, colWoodDk, [0, 0.9, 0]);
+      staticMB.addCylinder(bx - px, -0.7, bz - pz, 0.14, 0.12, 3.1, 7, colWoodDk, [0, 0.9, 0]);
+      if (k > 0) {
+        staticMB.addCylinder(bx + px, 0.96, bz + pz, 0.13, 0.14, 0.42, 7, colWoodLt, [0, 0.85, 0]);
+      }
+    }
+  }
+
+  // Coastal Boulders & Rocky Outcrops around headlands and exposed seabed
+  const rockClusters = [
+    [-19, 22, 2.3], [-16.5, 24, 1.7], [-23, 14, 2.8], [-21, 9, 1.9],
+    [19, 18, 2.4], [22, 14, 2.8], [16.5, 19.5, 1.8], [24, 9, 2.2],
+    [14.5, 9.2, 1.3], [-15.5, 14.2, 1.4], [-5.2, 18.5, 1.2], [8.5, 16.2, 1.1],
+    [-2.5, 8.2, 0.9], [4.5, 12.0, 0.85] // Submerged rocks revealed during Tsunami drawback!
+  ];
+  for (const [rx, rz, rs] of rockClusters) {
+    const ry = getBaseTerrainHeight(rx, rz);
+    staticMB.addSphere(rx, ry + rs * 0.2, rz, rs, rs * 0.65, rs * 0.88, 7, 5, hexRGB('#7a736b', 0.1, rng), [0, 0.92, 0], rng() * 6);
+    staticMB.addSphere(rx + rs * 0.55, ry + rs * 0.05, rz - rs * 0.3, rs * 0.62, rs * 0.45, rs * 0.58, 6, 4, hexRGB('#6c665f', 0.1, rng), [0, 0.92, 0], rng() * 6);
+  }
+
+  // Narrow Stone Staircases & Winding Alleys climbing uphill toward Church Bell Tower
+  const stairPaths = [
+    [[-3.0, -9.0], [-2.0, -16.5], [-0.5, -21.0]],
+    [[ 8.5, -8.5], [ 6.2, -16.0], [ 2.5, -21.5]],
+    [[-12.5, -5.5], [-11.5, -13.5], [-7.0, -20.0]],
+  ];
+  for (const path of stairPaths) {
+    for (let s = 0; s < path.length - 1; s++) {
+      const [ax, az] = path[s], [bx, bz] = path[s + 1];
+      const steps = 14;
+      const ang = Math.atan2(bx - ax, bz - az);
+      for (let k = 0; k < steps; k++) {
+        const f = k / steps;
+        const sx = lerp(ax, bx, f), sz = lerp(az, bz, f);
+        const sy = getBaseTerrainHeight(sx, sz);
+        staticMB.addBox(sx, sy + 0.08, sz, 1.45, 0.36, 0.72, colStone, [0, 0.88, 0], ang);
+        // Low stone alley curb walls
+        const cx = Math.cos(ang) * 0.82, cz = -Math.sin(ang) * 0.82;
+        if (k % 2 === 0) {
+          staticMB.addBox(sx + cx, sy + 0.35, sz + cz, 0.22, 0.55, 1.1, colStoneDk, [0, 0.9, 0], ang);
+          staticMB.addBox(sx - cx, sy + 0.35, sz - cz, 0.22, 0.55, 1.1, colStoneDk, [0, 0.9, 0], ang);
+        }
+      }
+    }
+  }
+
+  // ============================================================
+  // 2. CHURCH & ARTICULATED BELL TOWER ON THE HILL (0, y, -24.5)
+  // ============================================================
+  const churchX = 0.0, churchZ = -24.5;
+  const churchY = getBaseTerrainHeight(churchX, churchZ);
+  {
+    // Main church nave (static stone body + warm glowing arched windows)
+    const naveCol = hexRGB('#f0e6d2');
+    const naveRoof = hexRGB('#bf5736');
+    const naveMB = new MeshBuilder();
+    naveMB.addBox(0, 1.9, 0, 6.2, 4.2, 4.8, naveCol, [0, 0.85, 0]);
+    naveMB.addBox(0, -1.0, 0, 6.6, 2.2, 5.2, colStoneDk, [0, 0.9, 0]); // solid hillside plinth
+    // Arched door & glowing rose window on front facade (+z)
+    naveMB.addBox(0, 1.1, 2.42, 1.2, 2.1, 0.16, colWoodDk, [0, 0.8, 0]);
+    naveMB.addCylinder(0, 2.85, 2.43, 0.62, 0.62, 0.14, 12, hexRGB(PAL.window), [1.1, 0.2, 0], 0, Math.PI * 0.5, 0);
+    // Side glowing windows
+    for (const sx of [-3.12, 3.12]) {
+      for (const sz of [-1.2, 0.0, 1.2]) {
+        naveMB.addBox(sx, 2.2, sz, 0.14, 1.1, 0.55, hexRGB(PAL.window), [1.0, 0.2, 0]);
+      }
+    }
+    naveMB.addGableRoof(0, 4.0, 0, 6.2, 1.85, 4.8, 0.35, naveRoof, naveCol, [0, 0.72, 0], Math.PI * 0.5);
+    addEntity(naveMB.upload(gl), 'church', churchX, churchY, churchZ, 0, { mass: 8.0, radius: 4.0 });
+
+    // Church Bell Tower Base (attached beside nave at x = +3.3)
+    const btX = churchX + 3.45, btZ = churchZ + 0.5;
+    const btY = getBaseTerrainHeight(btX, btZ);
+    staticMB.addBox(btX, btY + 1.5, btZ, 2.6, 4.2, 2.6, naveCol, [0, 0.85, 0]);
+    staticMB.addBox(btX, btY - 1.2, btZ, 2.9, 2.5, 2.9, colStoneDk, [0, 0.9, 0]);
+
+    // Articulated Upper Bell Tower (pivots at btY + 3.4 so it SWAYS dramatically during Earthquake!)
+    const upperMB = new MeshBuilder();
+    upperMB.addBox(0, 2.4, 0, 2.45, 4.8, 2.45, naveCol, [0, 0.85, 0]);
+    // Clock dial on front (+z)
+    upperMB.addCylinder(0, 3.2, 1.25, 0.62, 0.62, 0.1, 12, hexRGB('#fff8e6'), [0.8, 0.3, 0], 0, Math.PI * 0.5, 0);
+    upperMB.addBox(0, 3.35, 1.32, 0.08, 0.42, 0.05, colIron, [0, 0.4, 0]);
+    upperMB.addBox(0.18, 3.2, 1.32, 0.36, 0.08, 0.05, colIron, [0, 0.4, 0]);
+    // Open belfry corner pillars
+    for (const px of [-0.92, 0.92]) {
+      for (const pz of [-0.92, 0.92]) {
+        upperMB.addBox(px, 5.85, pz, 0.48, 2.2, 0.48, naveCol, [0, 0.85, 0]);
+      }
+    }
+    // Belfry warm interior light glow
+    upperMB.addBox(0, 6.8, 0, 2.65, 0.32, 2.65, colStoneDk, [0, 0.85, 0]);
+    // Pyramid terracotta belfry roof + golden cross
+    upperMB.addCylinder(0, 8.2, 0, 1.9, 0.08, 2.5, 4, naveRoof, [0, 0.7, 0], Math.PI * 0.25);
+    upperMB.addBox(0, 9.95, 0, 0.14, 1.15, 0.14, hexRGB('#e0b84c'), [0, 0.3, 0]);
+    upperMB.addBox(0, 10.2, 0, 0.65, 0.14, 0.14, hexRGB('#e0b84c'), [0, 0.3, 0]);
+    bellTowerUpper = addEntity(upperMB.upload(gl), 'bellTower', btX, btY + 3.4, btZ, 0, { mass: 12.0, radius: 2.2 });
+
+    // Hanging Brass Bell inside belfry
+    const bellMB = new MeshBuilder();
+    bellMB.addCylinder(0, -0.55, 0, 0.48, 0.24, 0.72, 10, hexRGB('#d4a644'), [0, 0.28, 0]);
+    bellMB.addSphere(0, -0.92, 0, 0.14, 0.14, 0.14, 6, 5, hexRGB('#7a5b1e'), [0, 0.35, 0]);
+    bellPendulum = addEntity(bellMB.upload(gl), 'bell', btX, btY + 9.95, btZ, 0, { mass: 1.0, radius: 0.6 });
+  }
+
+  // ============================================================
+  // 3. PASTEL MEDITERRANEAN HOUSES (~36 handcrafted buildings + separate roofs!)
+  // ============================================================
+  // Carefully planned terraced layout wrapping around the horseshoe bay
+  const houseSpecs = [
+    // Tier 1: Lower waterfront / just behind promenade & road (y ~ 2.0 - 3.6)
+    [-16.5,  1.2, 3.2, 3.6, 2.8,  0.75],
+    [-15.0, -3.4, 3.4, 4.1, 2.9,  0.55],
+    [-11.5, -7.2, 3.1, 3.8, 2.8,  0.38],
+    [ -7.2, -9.2, 3.5, 4.2, 3.0,  0.22],
+    [ -2.2,-10.2, 3.0, 3.5, 2.8,  0.05],
+    [  3.5, -9.8, 3.4, 4.0, 2.9, -0.10],
+    [  8.2, -8.5, 3.2, 3.8, 2.7, -0.28],
+    [ 12.8, -5.8, 3.4, 4.2, 2.9, -0.46],
+    [ 16.5, -2.0, 3.1, 3.6, 2.8, -0.68],
+    [-19.2,  6.2, 3.3, 3.9, 2.9,  1.05],
+    [-21.2, 11.2, 3.2, 3.6, 2.8,  1.22],
+    [ 20.5,  2.5, 3.3, 3.8, 2.8, -0.95],
+
+    // Tier 2: Mid hillside terraces (y ~ 4.2 - 7.0)
+    [-20.5, -1.8, 3.5, 4.5, 3.0,  0.65],
+    [-17.2, -7.2, 3.4, 4.2, 2.9,  0.45],
+    [-13.0,-11.5, 3.6, 4.6, 3.0,  0.32],
+    [ -8.2,-14.0, 3.3, 4.1, 2.8,  0.18],
+    [ -3.4,-14.8, 3.6, 4.8, 3.1,  0.08],
+    [  1.8,-14.6, 3.3, 4.0, 2.9, -0.05], // right near Meteor impact zone!
+    [  5.8,-13.6, 3.5, 4.4, 3.0, -0.18], // right near Meteor impact zone!
+    [ 10.4,-12.2, 3.3, 4.2, 2.8, -0.32],
+    [ 14.8, -9.8, 3.5, 4.5, 3.0, -0.45],
+    [ 18.8, -6.2, 3.2, 3.9, 2.8, -0.62],
+    [ 22.8, -1.6, 3.4, 4.1, 2.9, -0.85],
+    [-24.0,  4.0, 3.2, 3.8, 2.8,  0.92],
+
+    // Tier 3: Upper hillside terraces flanking Church Bell Tower (y ~ 7.2 - 11.5)
+    [-17.5,-14.5, 3.6, 4.8, 3.1,  0.36],
+    [-13.0,-17.8, 3.4, 4.3, 2.9,  0.24],
+    [ -8.2,-19.8, 3.5, 4.6, 3.0,  0.12],
+    [ -3.8,-19.5, 3.2, 4.1, 2.8,  0.04],
+    [  5.2,-18.8, 3.4, 4.4, 2.9, -0.14],
+    [  9.8,-17.8, 3.6, 4.7, 3.0, -0.25],
+    [ 14.2,-15.5, 3.3, 4.2, 2.9, -0.38],
+    [ 18.6,-12.2, 3.5, 4.5, 3.0, -0.52],
+    [-11.5,-23.5, 3.4, 4.4, 2.9,  0.18],
+    [ -6.8,-24.8, 3.3, 4.2, 2.8,  0.08],
+    [  8.2,-23.5, 3.5, 4.5, 3.0, -0.18],
+    [ 13.0,-21.2, 3.3, 4.1, 2.8, -0.30],
+  ];
+
+  const pastelGroups = [PAL.ochre, PAL.coral, PAL.mint, PAL.sky];
+  const houses = [];
+
+  houseSpecs.forEach(([hx, hz, w, h, d, ry], idx) => {
+    const hy = getBaseTerrainHeight(hx, hz);
+    const palGroup = pastelGroups[idx % pastelGroups.length];
+    const wallCol = hexRGB(pick(palGroup), 0.06, rng);
+    const roofCol = hexRGB(pick(PAL.roof), 0.06, rng);
+    const shutCol = hexRGB(pick(PAL.shutter), 0.05, rng);
+    const winCol = hexRGB(PAL.window, 0.04, rng);
+
+    // 1) House Body Entity (with foundation plinth, windows, wooden shutters, balcony + flower pots, chimney)
+    const mb = new MeshBuilder();
+    // Solid stone plinth extending below sloped terrain so no house ever floats
+    mb.addBox(0, -1.1, 0, w + 0.16, 2.4, d + 0.16, colStoneDk, [0, 0.9, 0]);
+    // Main pastel stucco body
+    mb.addBox(0, h * 0.5, 0, w, h, d, wallCol, [0, 0.85, 0]);
+    // Trim cornice band
+    mb.addBox(0, h - 0.08, 0, w + 0.12, 0.18, d + 0.12, colWhite, [0, 0.82, 0]);
+
+    // Recessed wooden door on front (+z)
+    mb.addBox(0, 0.65, d * 0.5 + 0.02, 0.62, 1.22, 0.1, colWoodDk, [0, 0.8, 0]);
+
+    // Multi-story windows with wooden shutters!
+    const floors = h > 4.0 ? 2 : 1;
+    const winCols = w > 3.25 ? [-w * 0.27, w * 0.27] : [0];
+    for (let fl = 0; fl < floors; fl++) {
+      const wy = (floors === 2) ? (fl === 0 ? h * 0.36 : h * 0.72) : h * 0.58;
+      // Front (+z) & Back (-z)
+      for (const wx of winCols) {
+        if (fl === 0 && Math.abs(wx) < 0.35) continue; // don't overlap door
+        const glowVal = rng() > 0.18 ? (0.75 + rng() * 0.45) : 0.12;
+        // Front window
+        mb.addBox(wx, wy, d * 0.5 + 0.03, 0.56, 0.78, 0.06, winCol, [glowVal, 0.18, 0]);
+        // Wooden shutters flanking window
+        mb.addBox(wx - 0.38, wy, d * 0.5 + 0.05, 0.22, 0.78, 0.06, shutCol, [0, 0.78, 0]);
+        mb.addBox(wx + 0.38, wy, d * 0.5 + 0.05, 0.22, 0.78, 0.06, shutCol, [0, 0.78, 0]);
+        // Window sill
+        mb.addBox(wx, wy - 0.43, d * 0.5 + 0.08, 0.74, 0.09, 0.16, colWhite, [0, 0.85, 0]);
+      }
+      // Side windows
+      for (const side of [-1, 1]) {
+        const gw = rng() > 0.3 ? 0.8 : 0.1;
+        mb.addBox(side * (w * 0.5 + 0.03), wy, 0, 0.06, 0.74, 0.52, winCol, [gw, 0.18, 0]);
+        mb.addBox(side * (w * 0.5 + 0.05), wy, -0.35, 0.06, 0.74, 0.20, shutCol, [0, 0.78, 0]);
+        mb.addBox(side * (w * 0.5 + 0.05), wy,  0.35, 0.06, 0.74, 0.20, shutCol, [0, 0.78, 0]);
+      }
+    }
+
+    // Balcony with iron railing & terracotta flower pots on front facade!
+    const balcY = floors === 2 ? h * 0.56 : h * 0.42;
+    mb.addBox(0, balcY, d * 0.5 + 0.38, w * 0.62, 0.12, 0.74, colStone, [0, 0.85, 0]);
+    // Railing bar & vertical spindles
+    mb.addBox(0, balcY + 0.52, d * 0.5 + 0.72, w * 0.62, 0.06, 0.06, colIron, [0, 0.45, 0]);
+    for (let s = -2; s <= 2; s++) {
+      mb.addBox(s * w * 0.14, balcY + 0.28, d * 0.5 + 0.72, 0.05, 0.48, 0.05, colIron, [0, 0.45, 0]);
+    }
+    // Terracotta flower pots & colorful blossoms on balcony!
+    const potCol = hexRGB('#b85d3b');
+    for (const px of [-w * 0.18, w * 0.18]) {
+      mb.addCylinder(px, balcY + 0.18, d * 0.5 + 0.52, 0.11, 0.15, 0.22, 6, potCol, [0, 0.82, 0]);
+      mb.addSphere(px, balcY + 0.36, d * 0.5 + 0.52, 0.19, 0.15, 0.19, 6, 4, hexRGB(pick(PAL.foliage)), [0, 0.85, 0.04]);
+      mb.addSphere(px + 0.06, balcY + 0.44, d * 0.5 + 0.54, 0.09, 0.08, 0.09, 5, 4, hexRGB(pick(PAL.flower)), [0, 0.8, 0.05]);
+    }
+
+    const houseEnt = addEntity(mb.upload(gl), 'house', hx, hy, hz, ry, {
+      mass: 4.5, radius: Math.max(w, d) * 0.6, w, h, d, wallCol, roofCol
+    });
+
+    // 2) Separate Terracotta Pitched Roof Entity (so Tornado rips roofs off & Earthquake drops them!)
+    const roofMB = new MeshBuilder();
+    const roofH = 1.05 + rng() * 0.35;
+    roofMB.addGableRoof(0, 0, 0, w, roofH, d, 0.28, roofCol, wallCol, [0, 0.72, 0], 0);
+    // Chimney on every 3rd house
+    const hasChimney = (idx % 3 === 1);
+    if (hasChimney) {
+      const cxL = w * 0.24, czL = -d * 0.15;
+      roofMB.addBox(cxL, roofH * 0.65 + 0.35, czL, 0.44, 0.95, 0.44, colStone, [0, 0.88, 0]);
+      roofMB.addBox(cxL, roofH * 0.65 + 0.86, czL, 0.56, 0.12, 0.56, roofCol, [0, 0.8, 0]);
+      if (chimneys.length < 6) {
+        const wCh = MeshBuilder.xform(cxL, roofH * 0.65 + 0.96, czL, hx, hy + h, hz, 0, ry, 0);
+        chimneys.push({ pos: wCh, house: houseEnt });
+      }
+    }
+    const roofEnt = addEntity(roofMB.upload(gl), 'roof', hx, hy + h, hz, ry, {
+      mass: 1.4, radius: Math.max(w, d) * 0.55, parentHouse: houseEnt, roofCol
+    });
+    houseEnt.roof = roofEnt;
+    houses.push(houseEnt);
+  });
+
+  // Laundry Lines swaying in the wind between adjacent pastel houses!
+  const laundryPairs = [
+    [0, 1], [2, 3], [4, 5], [6, 7], [13, 14], [16, 17], [19, 20], [25, 26], [28, 29]
+  ];
+  const clothCols = ['#f4f2ec', '#e8685c', '#5aa7d8', '#f0ca54', '#86c8a8', '#e588a8'];
+  for (const [ia, ib] of laundryPairs) {
+    const ha = houses[ia], hb = houses[ib];
+    if (!ha || !hb) continue;
+    const ax = ha.origPos[0], ay = ha.origPos[1] + ha.h * 0.72, az = ha.origPos[2];
+    const bx = hb.origPos[0], by = hb.origPos[1] + hb.h * 0.72, bz = hb.origPos[2];
+    const dist = Math.hypot(bx - ax, bz - az);
+    const yaw = Math.atan2(bx - ax, bz - az);
+    const segs = 7;
+    for (let k = 0; k < segs; k++) {
+      const f0 = k / segs, f1 = (k + 1) / segs;
+      const sag0 = Math.sin(f0 * Math.PI) * 0.42;
+      const sag1 = Math.sin(f1 * Math.PI) * 0.42;
+      const x0 = lerp(ax, bx, f0), y0 = lerp(ay, by, f0) - sag0, z0 = lerp(az, bz, f0);
+      const x1 = lerp(ax, bx, f1), y1 = lerp(ay, by, f1) - sag1, z1 = lerp(az, bz, f1);
+      // Thin rope segment
+      staticMB.addBox((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5, 0.03, 0.03, dist / segs, colIron, [0, 0.9, 0.06], yaw);
+      // Hanging colorful cloth item with vertex wind sway!
+      if (k > 0 && k < segs - 1) {
+        const cCol = hexRGB(pick(clothCols));
+        const cw = 0.34 + rng() * 0.22, ch = 0.48 + rng() * 0.25;
+        staticMB.addBox(x0, y0 - ch * 0.52, z0, 0.04, ch, cw, cCol, [0, 0.85, 0.24], yaw);
+      }
+    }
+  }
+
+  // ============================================================
+  // 4. HARBOR LIFE: Fish Market with Awnings, Cafe with Striped Umbrellas, Crates & Nets
+  // ============================================================
+  // Fish Market stalls right on the west/center waterfront promenade
+  const marketSpots = [
+    [-11.8, -1.8, 0.65, PAL.red, PAL.white],
+    [ -8.8, -4.6, 0.42, PAL.navy, PAL.white],
+    [ -4.6, -6.2, 0.18, PAL.teal, PAL.white],
+  ];
+  for (const [mx, mz, mry, c1Hex, c2Hex] of marketSpots) {
+    const my = getBaseTerrainHeight(mx, mz);
+    const mb = new MeshBuilder();
+    const c1 = hexRGB(c1Hex), c2 = hexRGB(c2Hex);
+    // Timber posts & market counter
+    for (const px of [-1.1, 1.1]) {
+      for (const pz of [-0.65, 0.65]) {
+        mb.addCylinder(px, 1.05, pz, 0.06, 0.06, 2.1, 6, colWoodDk, [0, 0.85, 0]);
+      }
+    }
+    mb.addBox(0, 0.72, 0, 2.3, 0.12, 1.15, colWoodLt, [0, 0.85, 0]);
+    mb.addBox(0, 0.36, -0.1, 2.1, 0.62, 0.95, colWood, [0, 0.88, 0]);
+    // Silvery fresh fish trays on counter
+    for (const fx of [-0.65, 0, 0.65]) {
+      mb.addBox(fx, 0.84, 0.08, 0.52, 0.12, 0.65, hexRGB('#d5dce2'), [0, 0.3, 0]);
+      mb.addSphere(fx, 0.92, 0.08, 0.2, 0.06, 0.09, 6, 4, hexRGB('#8ca5ba'), [0, 0.22, 0]);
+    }
+    // Striped sloping fabric awning (with gentle breeze sway!)
+    const stripes = 6;
+    for (let s = 0; s < stripes; s++) {
+      const sx = lerp(-1.12, 1.12, (s + 0.5) / stripes);
+      mb.addBox(sx, 2.12, 0.08, 2.55 / stripes, 0.07, 1.75, (s % 2 === 0) ? c1 : c2, [0, 0.82, 0.08], 0, 0.18, 0);
+    }
+    addEntity(mb.upload(gl), 'stall', mx, my, mz, mry, { mass: 1.5, radius: 1.4, buoyancy: 0.6 });
+  }
+
+  // Waterfront Cafe Terrace with Striped Umbrellas, Tables & Chairs (center-east promenade)
+  const cafeSpots = [
+    [ 2.8, -6.8, PAL.coral[0], PAL.white],
+    [ 5.6, -6.2, PAL.navy, PAL.white],
+    [ 8.2, -4.8, PAL.ochre[0], PAL.white],
+    [ 4.4, -4.2, PAL.red, PAL.white],
+  ];
+  const cafeChairs = [];
+  for (const [cx, cz, uc1, uc2] of cafeSpots) {
+    const cy = getBaseTerrainHeight(cx, cz);
+    const mb = new MeshBuilder();
+    // Round cafe table & stem
+    mb.addCylinder(0, 0.68, 0, 0.62, 0.62, 0.08, 10, colWhite, [0, 0.6, 0]);
+    mb.addCylinder(0, 0.34, 0, 0.07, 0.07, 0.68, 6, colIron, [0, 0.5, 0]);
+    // Umbrella pole
+    mb.addCylinder(0, 1.25, 0, 0.04, 0.04, 2.4, 6, colWoodLt, [0, 0.75, 0]);
+    // Striped umbrella canopy (8 alternating wedges!)
+    const segs = 8, rU = 1.28, hU = 0.38, yU = 2.18;
+    const c1 = hexRGB(uc1), c2 = hexRGB(uc2);
+    for (let k = 0; k < segs; k++) {
+      const a0 = (k / segs) * Math.PI * 2;
+      const a1 = ((k + 1) / segs) * Math.PI * 2;
+      mb.addTri(
+        [0, yU + hU, 0],
+        [Math.cos(a1) * rU, yU, Math.sin(a1) * rU],
+        [Math.cos(a0) * rU, yU, Math.sin(a0) * rU],
+        (k % 2 === 0) ? c1 : c2,
+        [0, 0.8, 0.06]
+      );
+    }
+    // 2 small chairs around table
+    for (const side of [-1, 1]) {
+      mb.addBox(side * 0.82, 0.42, 0, 0.38, 0.06, 0.38, colWoodLt, [0, 0.8, 0]);
+      mb.addBox(side * 0.98, 0.66, 0, 0.06, 0.48, 0.38, colWoodLt, [0, 0.8, 0]);
+      mb.addCylinder(side * 0.82, 0.21, 0, 0.04, 0.04, 0.42, 5, colIron, [0, 0.5, 0]);
+      cafeChairs.push({ x: cx + side * 0.82, y: cy, z: cz, facing: side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5 });
+    }
+    addEntity(mb.upload(gl), 'umbrella', cx, cy, cz, rng() * 6, { mass: 0.45, radius: 1.1, buoyancy: 0.9 });
+  }
+
+  // Stacked Wooden Crates & Coiled Fishing Nets on Docks & Quay
+  const crateSpots = [
+    [-12.2,  3.2], [-11.5,  3.9], [-10.0,  5.2],
+    [ -5.6, -2.5], [ -5.0, -1.8], [ -6.2, -5.8],
+    [  1.5, -4.2], [  2.2, -3.5], [-10.5, -2.8],
+    [ -7.2, -5.4], [-14.2,  2.2], [ -3.5, -6.5],
+  ];
+  const crateMB = new MeshBuilder();
+  crateMB.addBox(0, 0.28, 0, 0.56, 0.56, 0.56, colWoodLt, [0, 0.88, 0]);
+  crateMB.addBox(0, 0.28, 0, 0.59, 0.1, 0.59, colWoodDk, [0, 0.9, 0]);
+  crateMB.addBox(0, 0.48, 0, 0.59, 0.08, 0.59, colWoodDk, [0, 0.9, 0]);
+  const sharedCrateMesh = crateMB.upload(gl);
+
+  for (let i = 0; i < crateSpots.length; i++) {
+    const [cx, cz] = crateSpots[i];
+    const onDock = i < 8;
+    const cy = onDock ? 0.77 : getBaseTerrainHeight(cx, cz);
+    addEntity(sharedCrateMesh, 'crate', cx, cy, cz, rng() * 1.5, { mass: 0.25, radius: 0.42, buoyancy: 1.4 });
+    if (i % 2 === 0) {
+      addEntity(sharedCrateMesh, 'crate', cx + 0.1, cy + 0.56, cz - 0.05, rng() * 1.5, { mass: 0.25, radius: 0.42, buoyancy: 1.4 });
+    }
+    // Coiled fishing net mound beside some crates
+    if (i % 3 === 0) {
+      staticMB.addSphere(cx + 0.65, cy + 0.18, cz + 0.3, 0.48, 0.22, 0.45, 7, 5, hexRGB('#4a6258'), [0, 0.95, 0]);
+    }
+  }
+
+  // ============================================================
+  // 5. HARBOR BOATS (Fishing Boats & Small Sailboats + Ropes + Buoys!)
+  // ============================================================
+  function buildBoatMesh(isSailboat, hullHex, trimHex) {
+    const mb = new MeshBuilder();
+    const hull = hexRGB(hullHex), trim = hexRGB(trimHex);
+    const deck = hexRGB('#cfa778');
+    // Sculpted tapered boat hull (bow at +z, stern at -z)
+    const L = isSailboat ? 3.2 : 3.7;
+    const W = isSailboat ? 1.15 : 1.38;
+    const H = 0.62;
+    // Mid-section + tapered bow prism
+    mb.addBox(0, 0.08, -0.35, W, H, L * 0.58, hull, [0, 0.52, 0]);
+    mb.addBox(0, 0.42, -0.35, W + 0.08, 0.12, L * 0.58, trim, [0, 0.5, 0]);
+    mb.addBox(0, 0.36, -0.35, W * 0.85, 0.06, L * 0.54, deck, [0, 0.82, 0]);
+    // Pointed bow wedge
+    const bz = -0.35 + L * 0.29;
+    const tipZ = bz + L * 0.42;
+    const hw = W * 0.5;
+    mb.addQuad([-hw, -0.23, bz], [0, -0.15, tipZ], [0, 0.48, tipZ], [-hw, 0.42, bz], hull, [0, 0.52, 0]);
+    mb.addQuad([0, -0.15, tipZ], [hw, -0.23, bz], [hw, 0.42, bz], [0, 0.48, tipZ], hull, [0, 0.52, 0]);
+    mb.addTri([-hw, 0.42, bz], [hw, 0.42, bz], [0, 0.48, tipZ], deck, [0, 0.82, 0]);
+    mb.addTri([0, -0.15, tipZ], [-hw, -0.23, bz], [hw, -0.23, bz], scaleRGB(hull, 0.7), [0, 0.6, 0]);
+
+    if (isSailboat) {
+      // Tall wooden mast, boom & crisp triangular billowing white sail!
+      mb.addCylinder(0, 2.0, 0.15, 0.06, 0.04, 3.6, 6, colWoodLt, [0, 0.78, 0]);
+      mb.addBox(0, 0.95, -0.52, 0.06, 0.06, 1.35, colWoodLt, [0, 0.78, 0]);
+      // Main sail (double-sided triangles with gentle wind sway)
+      mb.addTri([0.03, 3.65, 0.15], [0.08, 1.0, -1.15], [0.03, 1.0, 0.12], colWhite, [0, 0.82, 0.12]);
+      mb.addTri([0.03, 3.65, 0.15], [0.03, 1.0, 0.12], [0.08, 1.0, -1.15], colWhite, [0, 0.82, 0.12]);
+      // Jib sail
+      mb.addTri([-0.02, 3.2, 0.18], [-0.02, 0.75, 0.22], [-0.04, 0.6, tipZ - 0.1], trim, [0, 0.82, 0.14]);
+      mb.addTri([-0.02, 3.2, 0.18], [-0.04, 0.6, tipZ - 0.1], [-0.02, 0.75, 0.22], trim, [0, 0.82, 0.14]);
+    } else {
+      // Fishing boat wheelhouse cabin, warm cabin window, mast & fishing crates
+      mb.addBox(0, 0.95, -0.55, W * 0.68, 1.05, 1.15, colWhite, [0, 0.68, 0]);
+      mb.addBox(0, 1.52, -0.55, W * 0.76, 0.12, 1.28, trim, [0, 0.6, 0]);
+      mb.addBox(0, 1.08, 0.04, W * 0.54, 0.42, 0.06, hexRGB(PAL.window), [0.85, 0.2, 0]);
+      mb.addCylinder(0, 1.9, -0.2, 0.05, 0.04, 1.6, 6, colWoodDk, [0, 0.8, 0]);
+      mb.addBox(0.25, 0.55, 0.55, 0.42, 0.36, 0.42, colWoodLt, [0, 0.85, 0]);
+    }
+    return mb.upload(gl);
+  }
+
+  const boatSpecs = [
+    // Fishing boats (near docks)
+    { x: -9.8,  z:  6.4, ry:  0.85, sail: false, c1: '#e8e2d6', c2: '#2d6896', anchor: [-8.5, 0.85, 7.6] },
+    { x: -1.4,  z:  3.8, ry:  0.28, sail: false, c1: '#d95344', c2: '#f4f0e8', anchor: [-3.5, 0.85, 2.2] },
+    { x:  3.6,  z: -0.2, ry: -0.35, sail: false, c1: '#2f7a6d', c2: '#e7b83c', anchor: [ 2.2, 0.85, -1.6] },
+    { x: -11.4, z: 12.2, ry:  1.15, sail: false, c1: '#3d6ea3', c2: '#df6b53', anchor: null },
+    { x:  7.8,  z:  7.2, ry: -0.92, sail: false, c1: '#e6b14a', c2: '#294c70', anchor: null },
+    { x: -1.2,  z: 14.5, ry:  0.42, sail: false, c1: '#e9e4d8', c2: '#cc4538', anchor: null },
+    // Small sailboats (bobbing in the bay)
+    { x: -5.4,  z:  9.5, ry:  0.65, sail: true,  c1: '#f4f0e8', c2: '#cc3d33', anchor: null },
+    { x:  4.2,  z: 11.4, ry: -0.55, sail: true,  c1: '#f4f0e8', c2: '#2c6ea0', anchor: null },
+    { x: 10.6,  z: 13.8, ry: -1.10, sail: true,  c1: '#f0e2c8', c2: '#e28842', anchor: null },
+    { x: -2.0,  z: 20.5, ry:  0.15, sail: true,  c1: '#f4f0e8', c2: '#3c8c78', anchor: null },
+    { x:  6.5,  z: 19.2, ry: -0.78, sail: true,  c1: '#f4f0e8', c2: '#c84b62', anchor: null },
+  ];
+  const boats = [];
+  for (const bs of boatSpecs) {
+    const mesh = buildBoatMesh(bs.sail, bs.c1, bs.c2);
+    const ent = addEntity(mesh, 'boat', bs.x, 0.0, bs.z, bs.ry, {
+      mass: bs.sail ? 0.9 : 1.3,
+      radius: 1.7,
+      buoyancy: 2.2,
+      phase: rng() * Math.PI * 2,
+      anchor: bs.anchor
+    });
+    boats.push(ent);
+    // Mooring rope from dock to boat if moored
+    if (bs.anchor) {
+      const [ax, ay, az] = bs.anchor;
+      const dx = bs.x - ax, dz = bs.z - az;
+      const len = Math.hypot(dx, dz);
+      staticMB.addBox((ax + bs.x) * 0.5, 0.45, (az + bs.z) * 0.5, 0.045, 0.045, len, colWoodLt, [0, 0.9, 0.05], Math.atan2(dx, dz));
+    }
+  }
+
+  // Floating Harbor Buoys
+  const buoyMB = new MeshBuilder();
+  buoyMB.addSphere(0, 0.0, 0, 0.34, 0.38, 0.34, 8, 6, colRed, [0, 0.45, 0]);
+  buoyMB.addCylinder(0, 0.35, 0, 0.28, 0.22, 0.18, 8, colWhite, [0, 0.5, 0]);
+  buoyMB.addCylinder(0, 0.55, 0, 0.05, 0.05, 0.35, 6, colIron, [0, 0.4, 0]);
+  const buoyMesh = buoyMB.upload(gl);
+  const buoySpots = [[-6.5, 16.0], [1.5, 16.8], [9.0, 10.5], [-10.0, 17.8], [13.2, 16.5]];
+  for (const [bx, bz] of buoySpots) {
+    addEntity(buoyMesh, 'buoy', bx, 0.0, bz, 0, { mass: 0.2, radius: 0.4, buoyancy: 2.8, phase: rng() * 6 });
+  }
+
+  // ============================================================
+  // 6. PALM & OLIVE TREES SWAYING IN THE BREEZE (Dynamic so Tornado uproots them!)
+  // ============================================================
+  function buildPalmMesh() {
+    const mb = new MeshBuilder();
+    const trunkCol = hexRGB('#8c6a4a');
+    const frondCol = hexRGB('#4e7d3a');
+    const frondLt  = hexRGB('#649648');
+    // Curved segmented trunk
+    let cx = 0, cy = 0, cz = 0;
+    for (let s = 0; s < 6; s++) {
+      const f = s / 6;
+      const nx = cx + 0.12 * f;
+      const ny = cy + 0.72;
+      mb.addCylinder((cx + nx) * 0.5, (cy + ny) * 0.5, cz, 0.24 - f * 0.1, 0.21 - f * 0.1, 0.76, 6, trunkCol, [0, 0.9, f * 0.05], 0, 0, -0.14 * f);
+      cx = nx; cy = ny;
+    }
+    // 7 arched feathered palm fronds with vertex wind sway!
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2 + 0.3;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const col = (k % 2 === 0) ? frondCol : frondLt;
+      const p0 = [cx, cy, cz];
+      const p1 = [cx + ca * 1.15, cy + 0.45, cz + sa * 1.15];
+      const p2 = [cx + ca * 2.25, cy - 0.15, cz + sa * 2.25];
+      const sx = -sa * 0.32, sz = ca * 0.32;
+      mb.addQuad(p0, [p1[0] + sx, p1[1], p1[2] + sz], p2, [p1[0] - sx, p1[1], p1[2] - sz], col, [0, 0.78, 0.22]);
+      mb.addQuad(p0, [p1[0] - sx, p1[1], p1[2] - sz], p2, [p1[0] + sx, p1[1], p1[2] + sz], scaleRGB(col, 0.8), [0, 0.78, 0.22]);
+    }
+    return mb.upload(gl);
+  }
+
+  function buildOliveMesh() {
+    const mb = new MeshBuilder();
+    const trunkCol = hexRGB('#6c5643');
+    const c1 = hexRGB(PAL.olive[0]), c2 = hexRGB(PAL.olive[1]), c3 = hexRGB(PAL.olive[2]);
+    // Gnarled trunk + fork branches
+    mb.addCylinder(0, 0.75, 0, 0.26, 0.18, 1.55, 6, trunkCol, [0, 0.92, 0.01]);
+    mb.addCylinder(0.28, 1.65, 0.1, 0.13, 0.09, 0.95, 5, trunkCol, [0, 0.92, 0.02], 0, 0, -0.45);
+    mb.addCylinder(-0.25, 1.6, -0.15, 0.13, 0.09, 0.9, 5, trunkCol, [0, 0.92, 0.02], 0, 0, 0.42);
+    // Lush silvery-green olive foliage puffs with breeze sway!
+    mb.addSphere(0.0, 2.45, 0.0, 1.25, 0.92, 1.15, 7, 5, c1, [0, 0.88, 0.14]);
+    mb.addSphere(0.75, 2.15, 0.35, 0.85, 0.68, 0.82, 6, 4, c2, [0, 0.88, 0.16]);
+    mb.addSphere(-0.72, 2.2, -0.32, 0.82, 0.66, 0.78, 6, 4, c3, [0, 0.88, 0.16]);
+    mb.addSphere(0.15, 2.95, -0.25, 0.75, 0.58, 0.75, 6, 4, c2, [0, 0.88, 0.18]);
+    return mb.upload(gl);
+  }
+
+  const palmMesh = buildPalmMesh();
+  const oliveMesh = buildOliveMesh();
+
+  const palmSpots = [
+    [ 11.5, -3.5], [ 14.5,  0.5], [ 16.8,  4.2], [ 18.2,  8.5],
+    [  0.5, -7.2], [ -6.5, -7.0], [-14.0, -0.5], [-16.8,  4.8],
+    [-18.8,  9.8], [-21.5, 15.0], [ 19.2, 12.8], [  7.2, -6.8],
+    [-10.2, -4.5], [ 12.8,  3.2], [ 21.8,  7.2], [ -2.8, -7.5],
+  ];
+  for (const [tx, tz] of palmSpots) {
+    const ty = getBaseTerrainHeight(tx, tz);
+    const sc = 0.85 + rng() * 0.35;
+    addEntity(palmMesh, 'tree', tx, ty - 0.1, tz, rng() * Math.PI * 2, {
+      mass: 0.7, radius: 1.0, buoyancy: 1.1, scale: [sc, sc, sc]
+    });
+  }
+
+  const oliveSpots = [
+    [-23.5, -6.5], [-21.0,-12.5], [-16.0,-19.5], [-10.5,-27.5],
+    [ -4.5,-28.5], [  4.8,-28.2], [ 11.5,-26.5], [ 17.5,-19.5],
+    [ 22.5,-14.0], [ 25.5, -7.5], [ 26.5,  1.5], [ 24.5, 11.5],
+    [ 21.5, 16.0], [-25.5,  9.5], [-26.5,  1.5], [-19.5,-17.5],
+    [  1.5,-19.5], [ -6.2,-16.8], [ 12.5,-13.8], [ 17.5, -8.5],
+    [-14.5, -9.2], [  7.8,-11.2],
+  ];
+  for (const [tx, tz] of oliveSpots) {
+    const ty = getBaseTerrainHeight(tx, tz);
+    const sc = 0.85 + rng() * 0.42;
+    addEntity(oliveMesh, 'tree', tx, ty - 0.1, tz, rng() * Math.PI * 2, {
+      mass: 0.85, radius: 1.1, buoyancy: 1.0, scale: [sc, sc, sc]
+    });
+  }
+
+  // ============================================================
+  // 7. STREET LAMPS (Turn on warmly at Dusk & Night!)
+  // ============================================================
+  const lampMB = new MeshBuilder();
+  lampMB.addCylinder(0, 1.4, 0, 0.06, 0.045, 2.8, 6, colIron, [0, 0.45, 0]);
+  lampMB.addBox(0, 2.85, 0, 0.28, 0.08, 0.28, colIron, [0, 0.45, 0]);
+  lampMB.addSphere(0, 2.98, 0, 0.18, 0.22, 0.18, 7, 5, hexRGB('#ffd680'), [1.8, 0.15, 0]);
+  lampMB.addCylinder(0, 3.22, 0, 0.22, 0.04, 0.18, 6, colIron, [0, 0.45, 0]);
+  const lampMesh = lampMB.upload(gl);
+
+  for (let i = 0; i < 14; i++) {
+    const u = 0.12 + (i / 13) * 0.76;
+    const rp = sampleRoad(u);
+    addEntity(lampMesh, 'lamp', rp.x, rp.y, rp.z + 1.35, 0, { mass: 0.4, radius: 0.4 });
+    streetLamps.push([rp.x, rp.y + 3.0, rp.z + 1.35]);
+  }
+  // Extra promenade lamps
+  for (const [lx, lz] of [[-12.5, 1.5], [-6.5, -5.2], [1.2, -6.2], [7.8, -4.2], [-15.5, 19.6]]) {
+    const ly = getBaseTerrainHeight(lx, lz);
+    addEntity(lampMesh, 'lamp', lx, ly, lz, 0, { mass: 0.4, radius: 0.4 });
+    streetLamps.push([lx, ly + 3.0, lz]);
+  }
+
+  // ============================================================
+  // 8. CAT ON A WALL + COASTAL BUS & RED SCOOTER!
+  // ============================================================
+  {
+    const catMB = new MeshBuilder();
+    const ginger = hexRGB('#df8a42'), cream = hexRGB('#f4e8d2');
+    // Sitting cat body, chest, head, pointy ears & curved swaying tail!
+    catMB.addSphere(0, 0.22, 0, 0.16, 0.20, 0.22, 7, 5, ginger, [0, 0.85, 0]);
+    catMB.addSphere(0, 0.24, 0.12, 0.10, 0.12, 0.10, 6, 4, cream, [0, 0.85, 0]);
+    catMB.addSphere(0, 0.45, 0.10, 0.13, 0.12, 0.13, 7, 5, ginger, [0, 0.85, 0]);
+    catMB.addCylinder(-0.07, 0.58, 0.10, 0.045, 0.01, 0.10, 4, ginger, [0, 0.85, 0]);
+    catMB.addCylinder( 0.07, 0.58, 0.10, 0.045, 0.01, 0.10, 4, ginger, [0, 0.85, 0]);
+    // Tail swaying gently
+    catMB.addCylinder(0.08, 0.28, -0.24, 0.035, 0.025, 0.36, 5, ginger, [0, 0.85, 0.08], 0, -0.7, 0.2);
+    addEntity(catMB.upload(gl), 'cat', catWallPos[0], catWallY, catWallPos[2], -1.1, { mass: 0.15, radius: 0.35 });
+  }
+
+  // Cute Retro Pastel Coastal Minibus
+  let busEnt, scooterEnt;
+  {
+    const busMB = new MeshBuilder();
+    const busMint = hexRGB('#66b5a5'), busTop = hexRGB('#f4eee2');
+    busMB.addBox(0, 0.72, 0, 1.32, 0.88, 2.75, busMint, [0, 0.42, 0]);
+    busMB.addBox(0, 1.32, 0, 1.24, 0.52, 2.55, busTop, [0, 0.45, 0]);
+    // Windows & glowing warm headlights!
+    busMB.addBox(0, 1.28, 0, 1.27, 0.36, 2.1, hexRGB('#3c586b'), [0.35, 0.15, 0]);
+    busMB.addBox(0, 1.28, 1.28, 1.05, 0.38, 0.06, hexRGB('#4a697d'), [0.35, 0.15, 0]);
+    busMB.addSphere(-0.42, 0.62, 1.38, 0.12, 0.12, 0.08, 6, 4, hexRGB('#fff0a8'), [1.5, 0.1, 0]);
+    busMB.addSphere( 0.42, 0.62, 1.38, 0.12, 0.12, 0.08, 6, 4, hexRGB('#fff0a8'), [1.5, 0.1, 0]);
+    // 4 wheels
+    for (const wx of [-0.66, 0.66]) {
+      for (const wz of [-0.82, 0.82]) {
+        busMB.addCylinder(wx, 0.28, wz, 0.28, 0.28, 0.22, 8, colIron, [0, 0.85, 0], 0, 0, Math.PI * 0.5);
+      }
+    }
+    const p0 = sampleRoad(0.25);
+    busEnt = addEntity(busMB.upload(gl), 'vehicle', p0.x, p0.y, p0.z, p0.yaw, {
+      mass: 2.2, radius: 1.4, buoyancy: 0.5, roadU: 0.25, roadDir: 1, roadSpeed: 0.022
+    });
+  }
+
+  // Zippy Red Vespa-style Scooter with Rider!
+  {
+    const scMB = new MeshBuilder();
+    const scRed = hexRGB('#d94136');
+    scMB.addBox(0, 0.45, -0.1, 0.42, 0.36, 1.15, scRed, [0, 0.35, 0]);
+    scMB.addBox(0, 0.82, 0.35, 0.36, 0.58, 0.16, scRed, [0, 0.35, 0]);
+    scMB.addBox(0, 1.12, 0.32, 0.66, 0.07, 0.08, colIron, [0, 0.35, 0]);
+    scMB.addSphere(0, 0.98, 0.44, 0.09, 0.09, 0.06, 6, 4, hexRGB('#fff2b2'), [1.6, 0.1, 0]);
+    scMB.addCylinder(0, 0.2,  0.42, 0.20, 0.20, 0.12, 8, colIron, [0, 0.85, 0], 0, 0, Math.PI * 0.5);
+    scMB.addCylinder(0, 0.2, -0.45, 0.20, 0.20, 0.12, 8, colIron, [0, 0.85, 0], 0, 0, Math.PI * 0.5);
+    // Rider silhouette
+    scMB.addBox(0, 0.95, -0.15, 0.34, 0.54, 0.26, hexRGB('#3a6289'), [0, 0.8, 0]);
+    scMB.addSphere(0, 1.40, -0.10, 0.17, 0.17, 0.17, 7, 5, colWhite, [0, 0.4, 0]); // white helmet
+    const p1 = sampleRoad(0.72);
+    scooterEnt = addEntity(scMB.upload(gl), 'vehicle', p1.x, p1.y, p1.z, p1.yaw, {
+      mass: 0.6, radius: 0.8, buoyancy: 0.4, roadU: 0.72, roadDir: -1, roadSpeed: 0.042
+    });
+  }
+
+  // ============================================================
+  // 9. DOZENS OF ARTICULATED TOWNSPEOPLE (44 people: animated limbs, never sliding!)
+  // ============================================================
+  // Shared modular body-part meshes colored per-person via small pre-baked palettes
+  const shirtCols = ['#d95848', '#427aa8', '#e6b84c', '#539e7c', '#e8889e', '#f2ede4', '#7a5ba8', '#de7f42', '#3a556e'];
+  const pantsCols = ['#344459', '#5a4e42', '#2d343d', '#8c7a62', '#44584a', '#a85a4a'];
+  const skinCols  = ['#f2c9a8', '#e2ad86', '#c68a62', '#f6d5bc'];
+  const hairCols  = ['#2b221e', '#5a3b26', '#c49654', '#7d7a78', '#3c2920'];
+
+  // Create 10 distinct character mesh-sets (torso+head, leftArm, rightArm, leftLeg, rightLeg) for rich variety
+  const personVariants = [];
+  for (let v = 0; v < 10; v++) {
+    const sh = hexRGB(shirtCols[v % shirtCols.length]);
+    const pa = hexRGB(pantsCols[v % pantsCols.length]);
+    const sk = hexRGB(skinCols[v % skinCols.length]);
+    const hr = hexRGB(hairCols[v % hairCols.length]);
+    const isHat = (v % 3 === 0);
+
+    // Torso + Head (origin at pelvis y = 0)
+    const torsoMB = new MeshBuilder();
+    torsoMB.addBox(0, 0.32, 0, 0.36, 0.56, 0.22, sh, [0, 0.85, 0]);
+    torsoMB.addSphere(0, 0.76, 0, 0.16, 0.17, 0.16, 7, 5, sk, [0, 0.82, 0]);
+    torsoMB.addSphere(0, 0.84, -0.02, 0.165, 0.11, 0.165, 6, 4, hr, [0, 0.88, 0]);
+    if (isHat) {
+      // Sun straw hat
+      torsoMB.addCylinder(0, 0.91, 0, 0.29, 0.26, 0.04, 8, hexRGB('#e8cf96'), [0, 0.85, 0]);
+      torsoMB.addCylinder(0, 0.98, 0, 0.15, 0.13, 0.13, 8, hexRGB('#e8cf96'), [0, 0.85, 0]);
+    }
+    // Single limb mesh (pivot at top joint y = 0, extending downward)
+    const armMB = new MeshBuilder();
+    armMB.addBox(0, -0.22, 0, 0.11, 0.44, 0.11, sh, [0, 0.85, 0]);
+    armMB.addSphere(0, -0.45, 0, 0.055, 0.055, 0.055, 5, 4, sk, [0, 0.82, 0]);
+
+    const legMB = new MeshBuilder();
+    legMB.addBox(0, -0.25, 0, 0.13, 0.50, 0.13, pa, [0, 0.88, 0]);
+    legMB.addBox(0, -0.52, 0.04, 0.13, 0.09, 0.20, hexRGB('#3c322c'), [0, 0.85, 0]);
+
+    personVariants.push({
+      torso: torsoMB.upload(gl),
+      arm: armMB.upload(gl),
+      leg: legMB.upload(gl),
+    });
+  }
+
+  function addPerson(role, x, z, extra = {}) {
+    const y = extra.yOverride !== undefined ? extra.yOverride : getBaseTerrainHeight(x, z);
+    const scaleH = extra.scaleH || (0.92 + rng() * 0.22);
+    const scaleW = extra.scaleW || (0.88 + rng() * 0.28);
+    people.push({
+      role, // 'stroll', 'cafe', 'fisherman', 'child'
+      variant: personVariants[Math.floor(rng() * personVariants.length)],
+      origPos: [x, y, z],
+      pos: [x, y, z],
+      yaw: extra.yaw || rng() * Math.PI * 2,
+      scaleH, scaleW,
+      speed: extra.speed || (1.15 + rng() * 0.55),
+      walkPhase: rng() * Math.PI * 2,
+      waypoints: extra.waypoints || null,
+      wpIdx: extra.wpIdx || 0,
+      panicking: false,
+      panicTarget: null,
+      sitFacing: extra.sitFacing || 0,
+      matTorso: M4.create(),
+      matLArm: M4.create(),
+      matRArm: M4.create(),
+      matLLeg: M4.create(),
+      matRLeg: M4.create(),
+    });
+  }
+
+  // 26 Strolling Townspeople along promenade, alleys, road & church square
+  const promenadeLoop = [
+    [-16.0, 2.5], [-13.0, -2.5], [-8.0, -6.2], [-1.5, -7.8],
+    [ 5.5, -6.5], [10.5, -3.5], [ 7.0, -8.8], [ 0.0, -10.8],
+    [-8.5, -9.2], [-15.2, -4.2]
+  ];
+  const hillLoop = [
+    [-4.5, -13.0], [-1.5, -17.5], [0.5, -21.2], [4.2, -21.0],
+    [6.5, -16.5], [8.0, -11.5], [2.5, -11.5]
+  ];
+  const westAlleyLoop = [
+    [-12.5, -6.0], [-11.5, -13.0], [-8.2, -18.5], [-4.5, -18.5], [-6.5, -12.0]
+  ];
+  const loops = [promenadeLoop, hillLoop, westAlleyLoop];
+
+  for (let i = 0; i < 28; i++) {
+    const loop = loops[i < 16 ? 0 : (i < 23 ? 1 : 2)];
+    const wIdx = i % loop.length;
+    const [wx, wz] = loop[wIdx];
+    addPerson('stroll', wx + (rng() - 0.5) * 1.6, wz + (rng() - 0.5) * 1.6, {
+      waypoints: loop,
+      wpIdx: (wIdx + 1) % loop.length,
+      speed: 1.05 + rng() * 0.65
+    });
+  }
+
+  // 8 Cafe Patrons sitting at striped-umbrella tables
+  for (let i = 0; i < cafeChairs.length; i++) {
+    const ch = cafeChairs[i];
+    addPerson('cafe', ch.x, ch.z, { sitFacing: ch.facing, yaw: ch.facing });
+  }
+
+  // 2 Fishermen unloading crates on the wooden docks beside moored boats!
+  addPerson('fisherman', -10.8, 4.4, { yOverride: 0.77, yaw: 0.9 });
+  addPerson('fisherman', -4.8, -1.8, { yOverride: 0.77, yaw: 0.35 });
+
+  // 6 Children (smaller scale!) running playfully along the sandy beach!
+  const beachWaypoints = [
+    [6.2, -3.2], [9.5, -1.2], [12.5, 1.8], [14.8, 5.2], [13.2, 7.2], [10.8, 4.2], [7.8, 0.8]
+  ];
+  for (let i = 0; i < 6; i++) {
+    const wi = i % beachWaypoints.length;
+    const [bx, bz] = beachWaypoints[wi];
+    addPerson('child', bx + (rng() - 0.5) * 1.2, bz + (rng() - 0.5) * 1.2, {
+      scaleH: 0.62 + rng() * 0.1,
+      scaleW: 0.68,
+      speed: 2.35 + rng() * 0.75,
+      waypoints: beachWaypoints,
+      wpIdx: (wi + 1) % beachWaypoints.length
+    });
+  }
+
+  // ============================================================
+  // 10. FLAPPING SEAGULLS CIRCLING ABOVE THE HARBOR (~12 birds)
+  // ============================================================
+  const gullBodyMB = new MeshBuilder();
+  gullBodyMB.addSphere(0, 0, 0, 0.12, 0.10, 0.36, 6, 4, colWhite, [0, 0.75, 0]);
+  gullBodyMB.addCylinder(0, 0.0, 0.42, 0.04, 0.01, 0.18, 4, hexRGB('#e5a030'), [0, 0.6, 0], 0, Math.PI * 0.5, 0);
+  const gullWingMB = new MeshBuilder();
+  gullWingMB.addQuad([0, 0, 0.14], [0.68, 0.04, 0.02], [0.68, 0.03, -0.14], [0, 0, -0.12], colWhite, [0, 0.75, 0]);
+  gullWingMB.addQuad([0, 0, -0.12], [0.68, 0.03, -0.14], [0.68, 0.04, 0.02], [0, 0, 0.14], colWhite, [0, 0.75, 0]);
+  gullWingMB.addTri([0.68, 0.04, 0.02], [0.96, 0.02, -0.08], [0.68, 0.03, -0.14], hexRGB('#34383d'), [0, 0.75, 0]);
+  gullWingMB.addTri([0.68, 0.04, 0.02], [0.68, 0.03, -0.14], [0.96, 0.02, -0.08], hexRGB('#34383d'), [0, 0.75, 0]);
+
+  const gullMeshes = {
+    body: gullBodyMB.upload(gl),
+    wing: gullWingMB.upload(gl),
+  };
+
+  for (let i = 0; i < 12; i++) {
+    seagulls.push({
+      cx: (rng() - 0.5) * 18,
+      cz: 4 + (rng() - 0.5) * 20,
+      alt: 10.5 + rng() * 9.5,
+      radius: 6.5 + rng() * 9.5,
+      angle: rng() * Math.PI * 2,
+      speed: (0.28 + rng() * 0.22) * (rng() > 0.5 ? 1 : -1),
+      flapPhase: rng() * Math.PI * 2,
+      flapSpeed: 5.5 + rng() * 2.5,
+      matBody: M4.create(),
+      matLW: M4.create(),
+      matRW: M4.create(),
+    });
+  }
+
+  // ============================================================
+  // 11. SHARED DEBRIS / RUBBLE & FX MESHES
+  // ============================================================
+  const debrisColors = ['#c45c38', '#e0b36c', '#b4aa9c', '#8a6242', '#3a322d', '#df7b64'];
+  const debrisMeshes = debrisColors.map((hx, idx) => {
+    const mb = new MeshBuilder();
+    const col = hexRGB(hx);
+    if (idx === 0) mb.addBox(0, 0, 0, 0.65, 0.16, 0.52, col, [0, 0.78, 0]); // terracotta roof slab
+    else if (idx === 3) mb.addBox(0, 0, 0, 0.95, 0.14, 0.24, col, [0, 0.85, 0]); // timber plank
+    else if (idx === 4) mb.addSphere(0, 0, 0, 0.34, 0.28, 0.32, 6, 4, col, [-0.55, 0.85, 0]); // hot charred meteor rock!
+    else mb.addBox(0, 0, 0, 0.48, 0.38, 0.44, col, [0, 0.88, 0]); // masonry block
+    return mb.upload(gl);
+  });
+
+  // Meteor Fireball Sphere Mesh (blazing molten core)
+  const meteorMB = new MeshBuilder();
+  meteorMB.addSphere(0, 0, 0, 1.55, 1.45, 1.65, 12, 9, hexRGB('#ffbb55'), [-2.4, 0.2, 0]);
+  const meteorMesh = meteorMB.upload(gl);
+
+  // Lighthouse Volumetric Light Beam Cone (pointing along +z from origin)
+  const beamMB = new MeshBuilder();
+  const beamSegs = 18;
+  const beamLen = 30.0, rNear = 0.45, rFar = 5.2;
+  for (let i = 0; i < beamSegs; i++) {
+    const a0 = (i / beamSegs) * Math.PI * 2;
+    const a1 = ((i + 1) / beamSegs) * Math.PI * 2;
+    beamMB.addQuad(
+      [Math.cos(a0) * rNear, Math.sin(a0) * rNear, 0.3],
+      [Math.cos(a1) * rNear, Math.sin(a1) * rNear, 0.3],
+      [Math.cos(a1) * rFar,  Math.sin(a1) * rFar,  beamLen],
+      [Math.cos(a0) * rFar,  Math.sin(a0) * rFar,  beamLen],
+      [1, 0.92, 0.6], [0, 0, 0]
+    );
+  }
+  const beamMesh = beamMB.upload(gl);
+
+  // Tornado Multi-Layered Tapered Vortex Funnel Mesh (height 0..26)
+  const funnelMB = new MeshBuilder();
+  const fRings = 24, fSegs = 20;
+  for (let r = 0; r < fRings; r++) {
+    const h0 = (r / fRings) * 26.0, h1 = ((r + 1) / fRings) * 26.0;
+    const t0 = r / fRings, t1 = (r + 1) / fRings;
+    const rad0 = 1.05 + Math.pow(t0, 1.75) * 9.5;
+    const rad1 = 1.05 + Math.pow(t1, 1.75) * 9.5;
+    for (let s = 0; s < fSegs; s++) {
+      const a0 = (s / fSegs) * Math.PI * 2;
+      const a1 = ((s + 1) / fSegs) * Math.PI * 2;
+      funnelMB.addQuad(
+        [Math.cos(a0) * rad0, h0, Math.sin(a0) * rad0],
+        [Math.cos(a1) * rad0, h0, Math.sin(a1) * rad0],
+        [Math.cos(a1) * rad1, h1, Math.sin(a1) * rad1],
+        [Math.cos(a0) * rad1, h1, Math.sin(a0) * rad1],
+        [0.35, 0.38, 0.40], [0, 0, 0]
+      );
+    }
+  }
+  const funnelMesh = funnelMB.upload(gl);
+
+  // Expanding Shockwave Ring Torus Mesh (unit radius = 1, scaled dynamically)
+  const ringMB = new MeshBuilder();
+  const rMaj = 1.0, rMin = 0.11, segMaj = 32, segMin = 8;
+  for (let i = 0; i < segMaj; i++) {
+    const u0 = (i / segMaj) * Math.PI * 2, u1 = ((i + 1) / segMaj) * Math.PI * 2;
+    for (let j = 0; j < segMin; j++) {
+      const v0 = (j / segMin) * Math.PI * 2, v1 = ((j + 1) / segMin) * Math.PI * 2;
+      const pt = (u, v) => [
+        (rMaj + rMin * Math.cos(v)) * Math.cos(u),
+        rMin * Math.sin(v) + rMin,
+        (rMaj + rMin * Math.cos(v)) * Math.sin(u)
+      ];
+      ringMB.addQuad(pt(u0, v0), pt(u1, v0), pt(u1, v1), pt(u0, v1), [1.0, 0.72, 0.35], [0, 0, 0]);
+    }
+  }
+  const shockwaveMesh = ringMB.upload(gl);
+
+  return {
+    staticMesh: staticMB.upload(gl),
+    entities,
+    houses,
+    boats,
+    people,
+    seagulls,
+    gullMeshes,
+    chimneys,
+    streetLamps,
+    bellTowerUpper,
+    bellPendulum,
+    busEnt,
+    scooterEnt,
+    lighthousePos,
+    lighthouseLanternY,
+    debrisMeshes,
+    meteorMesh,
+    beamMesh,
+    funnelMesh,
+    shockwaveMesh,
+  };
+}
+
+
+// ============================================================
+// 05_disasters_physics.js — Life AI, Particles, Debris & 4 Physics Disasters
+// ============================================================
+'use strict';
+
+// ============================================================
+// GPU-Instanced Billboard Particle System (Smoke, Dust, Spray, Fire, Embers)
+// ============================================================
+class ParticleSystem {
+  constructor(gl, maxCount = 900) {
+    this.gl = gl;
+    this.max = maxCount;
+    this.particles = [];
+    this.posSizeBuf = new Float32Array(maxCount * 4);
+    this.colAlphaBuf = new Float32Array(maxCount * 4);
+
+    // Static quad corners [-1..1]
+    const corners = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+
+    const qVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, qVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    this.instPosVBO = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instPosVBO);
+    gl.bufferData(gl.ARRAY_BUFFER, this.posSizeBuf.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(1, 1);
+
+    this.instColVBO = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instColVBO);
+    gl.bufferData(gl.ARRAY_BUFFER, this.colAlphaBuf.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(2, 1);
+
+    gl.bindVertexArray(null);
+  }
+
+  spawn(x, y, z, vx, vy, vz, size, grow, life, r, g, b, alpha, gravity = 0, additive = false) {
+    if (this.particles.length >= this.max) {
+      // Overwrite oldest particle
+      this.particles.shift();
+    }
+    this.particles.push({
+      x, y, z, vx, vy, vz, size, grow, age: 0, life,
+      r, g, b, alpha, gravity, additive
+    });
+  }
+
+  clear() {
+    this.particles.length = 0;
+  }
+
+  update(dt, windX = 0.6) {
+    const arr = this.particles;
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const p = arr[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        arr.splice(i, 1);
+        continue;
+      }
+      p.vy += p.gravity * dt;
+      p.vx += (windX - p.vx * 0.25) * dt * 0.35;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.size = Math.max(0.05, p.size + p.grow * dt);
+    }
+  }
+
+  render(gl, prog, vp, camRight, camUp) {
+    if (this.particles.length === 0) return;
+    gl.useProgram(prog.prog);
+    gl.uniformMatrix4fv(prog.u.uVP, false, vp);
+    gl.uniform3fv(prog.u.uCamRight, camRight);
+    gl.uniform3fv(prog.u.uCamUp, camUp);
+    gl.bindVertexArray(this.vao);
+    gl.depthMask(false);
+
+    // Two sub-batches: standard alpha (smoke/dust/spray) then additive (fire/sparks)
+    for (const isAdd of [false, true]) {
+      let n = 0;
+      for (let i = 0; i < this.particles.length; i++) {
+        const p = this.particles[i];
+        if (p.additive !== isAdd) continue;
+        const t = p.age / p.life;
+        const fade = Math.sin(Math.min(t * 4.5, 1.0) * Math.PI * 0.5) * (1.0 - t);
+        const o = n * 4;
+        this.posSizeBuf[o] = p.x;
+        this.posSizeBuf[o + 1] = p.y;
+        this.posSizeBuf[o + 2] = p.z;
+        this.posSizeBuf[o + 3] = p.size;
+        this.colAlphaBuf[o] = p.r;
+        this.colAlphaBuf[o + 1] = p.g;
+        this.colAlphaBuf[o + 2] = p.b;
+        this.colAlphaBuf[o + 3] = p.alpha * fade;
+        n++;
+      }
+      if (n === 0) continue;
+
+      if (isAdd) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instPosVBO);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.posSizeBuf.subarray(0, n * 4));
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instColVBO);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.colAlphaBuf.subarray(0, n * 4));
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n);
+    }
+
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(true);
+    gl.bindVertexArray(null);
+  }
+}
+
+// ============================================================
+// Disaster & Physics Simulation Controller
+// ============================================================
+class DisasterSimulator {
+  constructor(town, terrain, particles, audio) {
+    this.town = town;
+    this.terrain = terrain;
+    this.particles = particles;
+    this.audio = audio;
+
+    this.debris = []; // dynamic rigid-body spawned fragments
+    this.maxDebris = 175;
+    this.active = 'none'; // 'none' | 'tsunami' | 'earthquake' | 'meteor' | 'tornado'
+    this.t = 0;
+
+    // Shared visual/shader uniforms state
+    this.storm = 0.0;
+    this.wind = 0.14;
+    this.flash = 0.0;
+    this.wetLine = 0.25;
+    this.shakeAmp = 0.0;
+    this.quakeOffset = [0, 0, 0];
+    this.quakeAmp = 0.0;
+    this.quakeSlosh = 0.0;
+
+    // Tsunami state
+    this.tsunamiActive = false;
+    this.tsunamiDrawback = 0.0;
+    this.tsunamiWaveZ = 62.0;
+    this.tsunamiWaveH = 0.0;
+    this.tsunamiWaveW = 9.0;
+    this.tsunamiFlood = 0.0;
+    this.tsunamiDebrisSpawned = false;
+
+    // Meteor state
+    this.meteorActive = false;
+    this.meteorImpacted = false;
+    this.meteorPos = [-45, 65, -45];
+    this.meteorStart = [-42, 58, -46];
+    this.meteorTarget = [WORLD.craterX, getBaseTerrainHeight(WORLD.craterX, WORLD.craterZ), WORLD.craterZ];
+    this.shockwaveR = 0.0;
+    this.shockwaveAlpha = 0.0;
+    this.rippleX = 3.5; this.rippleZ = 4.0; this.rippleR = 0.0; this.rippleAmp = 0.0;
+    this.dynLightPos = [0, 20, 0];
+    this.dynLightCol = [0, 0, 0];
+
+    // Tornado state
+    this.tornadoActive = 0.0;
+    this.tornadoX = -14; this.tornadoZ = 14; this.tornadoY = 0;
+    this.tornadoR = 4.6;
+    this.tornadoPath = [
+      [-13.5, 14.0],
+      [ -8.0,  6.5],
+      [ -5.5, -2.5],
+      [  3.5, -7.5],
+      [  6.5,-13.0],
+      [ -2.5,-18.5],
+      [-11.0,-22.0],
+    ];
+
+    this.smokeTimer = 0;
+    this.fxTimer = 0;
+    this.quakeCollapsedCount = 0;
+  }
+
+  spawnDebris(x, y, z, vx, vy, vz, meshIdx, scale = 1.0, buoyancy = 0.85, hot = false) {
+    if (this.debris.length >= this.maxDebris) this.debris.shift();
+    const d = {
+      mesh: this.town.debrisMeshes[meshIdx % this.town.debrisMeshes.length],
+      pos: [x, y, z],
+      rot: [Math.random() * 6, Math.random() * 6, Math.random() * 6],
+      vel: [vx, vy, vz],
+      angVel: [(Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8],
+      scale: [scale, scale, scale],
+      buoyancy,
+      hot,
+      mat: M4.create(),
+    };
+    M4.fromTRS(d.mat, x, y, z, d.rot[0], d.rot[1], d.rot[2], scale, scale, scale);
+    this.debris.push(d);
+  }
+
+  trigger(kind) {
+    // Always restore cleanly before starting a new disaster so each one plays out crisply
+    this.reset(false);
+    this.active = kind;
+    this.t = 0;
+    this.triggerPanic();
+
+    if (kind === 'tsunami') {
+      this.tsunamiActive = true;
+      this.tsunamiDrawback = 0;
+      this.tsunamiWaveZ = 60.0;
+      this.tsunamiWaveH = 0;
+      this.tsunamiFlood = 0;
+      this.tsunamiDebrisSpawned = false;
+      this.audio.playTsunami();
+    } else if (kind === 'earthquake') {
+      this.quakeCollapsedCount = 0;
+      this.audio.playEarthquake();
+    } else if (kind === 'meteor') {
+      this.meteorActive = true;
+      this.meteorImpacted = false;
+      this.meteorPos = this.meteorStart.slice();
+      this.meteorTarget = [WORLD.craterX, getBaseTerrainHeight(WORLD.craterX, WORLD.craterZ), WORLD.craterZ];
+      this.audio.playMeteor();
+    } else if (kind === 'tornado') {
+      this.tornadoActive = 0.05;
+      this.tornadoX = this.tornadoPath[0][0];
+      this.tornadoZ = this.tornadoPath[0][1];
+      this.audio.playTornado();
+    }
+  }
+
+  triggerPanic() {
+    for (const p of this.town.people) {
+      p.panicking = true;
+      // Pick an uphill safe spot away from harbor & impact center
+      const rx = clamp(p.pos[0] + (Math.random() - 0.5) * 8, -22, 22);
+      const rz = clamp(-20 - Math.random() * 10, -30, -18);
+      p.panicTarget = [rx, rz];
+    }
+  }
+
+  reset(playSound = true) {
+    this.active = 'none';
+    this.t = 0;
+    this.storm = 0;
+    this.wind = 0.14;
+    this.flash = 0;
+    this.wetLine = 0.25;
+    this.shakeAmp = 0;
+    this.quakeOffset = [0, 0, 0];
+    this.quakeAmp = 0;
+    this.quakeSlosh = 0;
+
+    this.tsunamiActive = false;
+    this.tsunamiDrawback = 0;
+    this.tsunamiWaveZ = 62;
+    this.tsunamiWaveH = 0;
+    this.tsunamiFlood = 0;
+
+    this.meteorActive = false;
+    this.meteorImpacted = false;
+    this.shockwaveR = 0;
+    this.shockwaveAlpha = 0;
+    this.rippleAmp = 0;
+    this.dynLightCol = [0, 0, 0];
+
+    this.tornadoActive = 0;
+    this.debris.length = 0;
+    this.particles.clear();
+
+    // Restore terrain (remove crater & fissures)
+    const needRebuild = WORLD.craterActive || WORLD.fissureAmt > 0.001;
+    WORLD.craterActive = false;
+    WORLD.craterHeat = 0;
+    WORLD.fissureAmt = 0;
+    if (needRebuild) this.terrain.rebuild();
+
+    // Restore all town entities to original pristine state
+    for (const e of this.town.entities) {
+      e.pos = e.origPos.slice();
+      e.rot = e.origRot.slice();
+      e.vel = [0, 0, 0];
+      e.angVel = [0, 0, 0];
+      e.dynamic = false;
+      e.visible = true;
+      e.crack = 0;
+      e.collapsed = false;
+      M4.fromTRS(e.mat, e.pos[0], e.pos[1], e.pos[2], e.rot[0], e.rot[1], e.rot[2], e.scale[0], e.scale[1], e.scale[2]);
+    }
+    this.town.busEnt.roadU = 0.25;
+    this.town.scooterEnt.roadU = 0.72;
+
+    // Restore all townspeople to peaceful routines
+    for (const p of this.town.people) {
+      p.pos = p.origPos.slice();
+      p.panicking = false;
+      p.panicTarget = null;
+      if (p.role === 'cafe') p.yaw = p.sitFacing;
+    }
+
+    if (playSound && this.audio) this.audio.stopDisaster();
+  }
+
+  // ============================================================
+  // Per-Frame Simulation Step
+  // ============================================================
+  update(dt, time) {
+    this.t += dt;
+    this.flash = Math.max(0, this.flash - dt * 1.9);
+    this.shakeAmp = Math.max(0, this.shakeAmp - dt * 1.4);
+
+    // Subtle wind baseline
+    const targetWind = this.active === 'tornado' ? 1.15 : (this.active === 'tsunami' ? 0.55 : 0.14);
+    this.wind = lerp(this.wind, targetWind, dt * 2.5);
+
+    const targetStorm = this.active === 'tornado' ? 0.92 : (this.active === 'tsunami' ? 0.35 : 0.0);
+    this.storm = lerp(this.storm, targetStorm, dt * 1.4);
+
+    // Update active disaster timeline
+    if (this.active === 'tsunami') this.updateTsunami(dt, time);
+    else if (this.active === 'earthquake') this.updateEarthquake(dt, time);
+    else if (this.active === 'meteor') this.updateMeteor(dt, time);
+    else if (this.active === 'tornado') this.updateTornado(dt, time);
+
+    // Update peaceful/reactive town life
+    this.updateBoats(dt, time);
+    this.updateVehicles(dt, time);
+    this.updatePeople(dt, time);
+    this.updateSeagulls(dt, time);
+    this.updateChimneySmoke(dt);
+
+    // Integrate all dynamic rigid-body entities & spawned debris
+    this.integrateDynamicEntities(dt, time);
+    this.integrateDebris(dt, time);
+
+    // Update particle billboards
+    const windX = this.active === 'tornado' ? 2.5 : 0.55;
+    this.particles.update(dt, windX);
+  }
+
+  // ------------------------------------------------------------
+  // DISASTER 1: TSUNAMI (Drawback -> Towering Wave Wall -> Flood & Receding Debris)
+  // ------------------------------------------------------------
+  updateTsunami(dt, time) {
+    const t = this.t;
+
+    if (t < 3.6) {
+      // Phase 1: Sea pulls back dramatically exposing the seabed!
+      const u = smoothstep(0.0, 3.3, t);
+      this.tsunamiDrawback = u * 4.6;
+      this.tsunamiWaveZ = lerp(62.0, 38.0, t / 3.6);
+      this.tsunamiWaveH = smoothstep(1.5, 3.6, t) * 4.5;
+      this.tsunamiFlood = 0;
+    } else if (t < 9.5) {
+      // Phase 2: Massive towering wall of water rolls into the horseshoe bay and floods streets!
+      const u = (t - 3.6) / 5.9;
+      this.tsunamiDrawback = lerp(4.6, 0.0, smoothstep(0.0, 0.28, u));
+      this.tsunamiWaveZ = lerp(38.0, -17.5, Math.pow(u, 0.92));
+      this.tsunamiWaveH = lerp(8.8, 10.6, Math.sin(u * Math.PI)) * (1.0 - smoothstep(0.75, 1.0, u) * 0.45);
+      this.tsunamiWaveW = lerp(7.8, 11.5, u);
+      this.tsunamiFlood = smoothstep(0.22, 0.72, u) * 4.2;
+      this.wetLine = Math.max(this.wetLine, 5.2 * smoothstep(0.2, 0.7, u));
+      this.shakeAmp = Math.max(this.shakeAmp, 0.42 * Math.sin(u * Math.PI));
+
+      // Roaring white spray particles along the cresting tsunami wave front!
+      for (let k = 0; k < 5; k++) {
+        const sx = (Math.random() - 0.5) * 44;
+        const sz = this.tsunamiWaveZ + (Math.random() - 0.5) * 3.0;
+        const sy = getWaterHeight(sx, sz, time, this);
+        if (sy > 1.2) {
+          this.particles.spawn(
+            sx, sy + 0.4, sz,
+            (Math.random() - 0.5) * 3.0, 2.5 + Math.random() * 4.2, -5.5 - Math.random() * 4.0,
+            1.4 + Math.random() * 1.4, 2.2, 1.1 + Math.random() * 0.6,
+            0.90, 0.95, 0.98, 0.68, -6.5, false
+          );
+        }
+      }
+
+      // Sweep up loose harbor items, boats, umbrellas, stalls, crates & lower vehicles!
+      for (const e of this.town.entities) {
+        if (e.type === 'church' || e.type === 'bellTower' || e.type === 'bell') continue;
+        const wH = getWaterHeight(e.pos[0], e.pos[2], time, this);
+        const submerge = wH - e.pos[1];
+        if (submerge > 0.35 && (e.type === 'boat' || e.type === 'buoy' || e.type === 'crate' ||
+            e.type === 'umbrella' || e.type === 'stall' || e.type === 'vehicle' ||
+            (e.type === 'tree' && e.origPos[1] < 3.6) || (e.type === 'lamp' && e.origPos[1] < 3.2))) {
+          e.dynamic = true;
+          // Powerful inland surge impulse!
+          e.vel[2] -= (9.5 / Math.max(0.5, e.mass)) * dt * clamp(submerge, 0.5, 3.0);
+          e.vel[1] += (6.2 * Math.max(0.6, e.buoyancy)) * dt;
+          e.angVel[0] += (Math.random() - 0.5) * 3.5 * dt;
+          e.angVel[2] += (Math.random() - 0.5) * 3.5 * dt;
+        }
+      }
+
+      // Spawn floating wooden planks & market debris as wave hits promenade!
+      if (!this.tsunamiDebrisSpawned && this.tsunamiWaveZ < -2.0) {
+        this.tsunamiDebrisSpawned = true;
+        for (let i = 0; i < 42; i++) {
+          const dx = (Math.random() - 0.5) * 28;
+          const dz = -7.5 + Math.random() * 10;
+          const dy = Math.max(getTerrainHeight(dx, dz), getWaterHeight(dx, dz, time, this)) + 0.5;
+          this.spawnDebris(dx, dy, dz, (Math.random() - 0.5) * 4, 2 + Math.random() * 3, -5 - Math.random() * 4, (i % 3 === 0) ? 0 : 3, 0.8 + Math.random() * 0.7, 1.8);
+        }
+      }
+    } else if (t < 18.0) {
+      // Phase 3: Receding backwash dragging debris & boats back out toward the sea!
+      const u = (t - 9.5) / 8.5;
+      this.tsunamiWaveZ = lerp(-17.5, 34.0, u);
+      this.tsunamiWaveH = lerp(4.8, 0.0, smoothstep(0.0, 0.85, u));
+      this.tsunamiFlood = lerp(4.2, 0.0, smoothstep(0.0, 0.9, u));
+      this.tsunamiDrawback = Math.sin(u * Math.PI) * 1.1;
+
+      // Outward backwash pull on floating debris & boats
+      const pull = (1.0 - u) * 5.2;
+      for (const e of this.town.entities) {
+        if (e.dynamic && e.pos[2] < 18.0) {
+          const wH = getWaterHeight(e.pos[0], e.pos[2], time, this);
+          if (wH > e.pos[1] - 0.8) {
+            e.vel[2] += pull * dt * 0.7;
+          }
+        }
+      }
+      for (const d of this.debris) {
+        const wH = getWaterHeight(d.pos[0], d.pos[2], time, this);
+        if (wH > d.pos[1] - 0.5) {
+          d.vel[2] += pull * dt * 1.15;
+          d.vel[0] += (Math.random() - 0.5) * 2.0 * dt;
+        }
+      }
+    } else {
+      this.tsunamiWaveH = 0;
+      this.tsunamiFlood = 0;
+      this.tsunamiDrawback = 0;
+    }
+  }
+
+  // ------------------------------------------------------------
+  // DISASTER 2: EARTHQUAKE (Ground Shake, Cracking/Collapsing Houses, Dust, Swaying Bell Tower)
+  // ------------------------------------------------------------
+  updateEarthquake(dt, time) {
+    const t = this.t;
+    const env = smoothstep(0.0, 0.7, t) * (1.0 - smoothstep(8.0, 12.0, t));
+    this.quakeAmp = env;
+    this.quakeSlosh = env * 1.2;
+    this.shakeAmp = Math.max(this.shakeAmp, env * 0.85);
+
+    // Multi-harmonic violent seismic ground displacement
+    this.quakeOffset[0] = (Math.sin(t * 28.0) * 0.24 + Math.sin(t * 43.0) * 0.14) * env;
+    this.quakeOffset[1] = (Math.cos(t * 35.0) * 0.12) * env;
+    this.quakeOffset[2] = (Math.cos(t * 25.0) * 0.22 + Math.sin(t * 39.0) * 0.12) * env;
+
+    // Gradually open ground fissures on promenade
+    if (t > 0.6 && t < 3.5 && WORLD.fissureAmt < 1.0) {
+      WORLD.fissureAmt = clamp((t - 0.6) / 2.2, 0, 1);
+      if (Math.floor(t * 6) !== Math.floor((t - dt) * 6)) this.terrain.rebuild();
+    }
+
+    // Sway the Church Bell Tower visibly with damped structural resonance!
+    if (this.town.bellTowerUpper) {
+      const bt = this.town.bellTowerUpper;
+      const swayEnv = smoothstep(0.05, 0.6, t) * Math.exp(-Math.max(0, t - 7.5) * 0.35);
+      const swayZ = Math.sin(t * 4.8) * 0.23 * swayEnv;
+      const swayX = Math.cos(t * 3.9) * 0.14 * swayEnv;
+      bt.rot[2] = swayZ;
+      bt.rot[0] = swayX;
+      bt.crack = clamp(t * 0.25, 0, 0.88);
+      M4.fromTRS(bt.mat, bt.pos[0], bt.pos[1], bt.pos[2], bt.rot[0], bt.rot[1], bt.rot[2]);
+
+      // Brass bell swings wildly inside the swaying belfry!
+      const bp = this.town.bellPendulum;
+      const topX = bt.pos[0] - Math.sin(swayZ) * 6.55;
+      const topY = bt.pos[1] + Math.cos(swayZ) * 6.55;
+      const topZ = bt.pos[2] + Math.sin(swayX) * 6.55;
+      bp.rot[2] = Math.sin(t * 6.5 + 0.8) * 0.72 * swayEnv;
+      M4.fromTRS(bp.mat, topX, topY, topZ, 0, 0, bp.rot[2]);
+    }
+
+    // Progressive building cracking & partial collapse into rubble chunks + rising dust!
+    const houses = this.town.houses;
+    if (env > 0.05) {
+      for (let i = 0; i < houses.length; i++) {
+        const h = houses[i];
+        // Spread collapses across t = 0.35..6.2s so destruction starts immediately!
+        const triggerT = 0.35 + ((i * 7) % houses.length) / houses.length * 5.8;
+        if (t > triggerT - 0.7) {
+          h.crack = clamp((t - (triggerT - 0.7)) * 0.75, 0, 1.0);
+        }
+        // ~62% of houses partially collapse and drop roofs & masonry rubble!
+        if (!h.collapsed && t > triggerT && (i % 5 !== 0)) {
+          h.collapsed = true;
+          // Partial collapse: sink & tilt building body into the hillside
+          const drop = 0.6 + (i % 3) * 0.45;
+          h.pos[1] = h.origPos[1] - drop;
+          h.rot[0] = (Math.random() - 0.5) * 0.34;
+          h.rot[2] = (Math.random() - 0.5) * 0.34;
+          M4.fromTRS(h.mat, h.pos[0], h.pos[1], h.pos[2], h.rot[0], h.rot[1], h.rot[2]);
+
+          // Detach & tumble the terracotta roof!
+          if (h.roof) {
+            h.roof.dynamic = true;
+            h.roof.vel = [(Math.random() - 0.5) * 4.5, 1.8 + Math.random() * 2.5, 2.2 + Math.random() * 3.5];
+            h.roof.angVel = [(Math.random() - 0.5) * 3.0, (Math.random() - 0.5) * 2.0, (Math.random() - 0.5) * 3.0];
+          }
+
+          // Burst out tumbling stone/stucco/terracotta masonry chunks!
+          for (let k = 0; k < 6; k++) {
+            const bx = h.origPos[0] + (Math.random() - 0.5) * h.w;
+            const by = h.origPos[1] + h.h * (0.4 + Math.random() * 0.6);
+            const bz = h.origPos[2] + (Math.random() - 0.5) * h.d;
+            this.spawnDebris(
+              bx, by, bz,
+              (Math.random() - 0.5) * 5.5, 1.5 + Math.random() * 4.5, 1.5 + Math.random() * 5.0,
+              k % 4, 0.7 + Math.random() * 0.75, 0.3
+            );
+          }
+
+          // Rising billowing beige/gray dust plumes!
+          for (let k = 0; k < 9; k++) {
+            this.particles.spawn(
+              h.origPos[0] + (Math.random() - 0.5) * 2.5,
+              h.origPos[1] + 0.8 + Math.random() * 2.2,
+              h.origPos[2] + (Math.random() - 0.5) * 2.5,
+              (Math.random() - 0.5) * 1.8, 1.2 + Math.random() * 2.4, (Math.random() - 0.5) * 1.8,
+              1.3 + Math.random() * 1.2, 1.4, 3.2 + Math.random() * 1.8,
+              0.76, 0.70, 0.62, 0.55, 0.12, false
+            );
+          }
+        }
+      }
+
+      // Ambient ground dust rising from shaking terraces & fissures
+      if (Math.random() < 0.75) {
+        const dx = (Math.random() - 0.5) * 34;
+        const dz = -22 + Math.random() * 20;
+        const dy = getTerrainHeight(dx, dz);
+        this.particles.spawn(
+          dx, dy + 0.3, dz,
+          (Math.random() - 0.5) * 1.2, 0.9 + Math.random() * 1.5, (Math.random() - 0.5) * 1.2,
+          1.1 + Math.random() * 1.0, 1.2, 2.8 + Math.random() * 1.5,
+          0.74, 0.69, 0.60, 0.42, 0.08, false
+        );
+      }
+    }
+  }
+
+  // ------------------------------------------------------------
+  // DISASTER 3: METEOR (Fireball Streak -> Flash & Shockwave -> Smoking Crater & Fragments)
+  // ------------------------------------------------------------
+  updateMeteor(dt, time) {
+    const t = this.t;
+    const impactTime = 2.15;
+
+    if (t < impactTime) {
+      // Phase 1: Blazing fireball streaks diagonally across the sky straight into the town!
+      const u = t / impactTime;
+      const ease = u * u * 0.35 + u * 0.65;
+      this.meteorPos[0] = lerp(this.meteorStart[0], this.meteorTarget[0], ease);
+      this.meteorPos[1] = lerp(this.meteorStart[1], this.meteorTarget[1], ease);
+      this.meteorPos[2] = lerp(this.meteorStart[2], this.meteorTarget[2], ease);
+
+      this.dynLightPos = this.meteorPos.slice();
+      this.dynLightCol = [6.5, 3.1, 0.9];
+
+      // Fiery plasma core & thick dark smoke trail!
+      for (let k = 0; k < 4; k++) {
+        this.particles.spawn(
+          this.meteorPos[0] + (Math.random() - 0.5) * 1.2,
+          this.meteorPos[1] + (Math.random() - 0.5) * 1.2,
+          this.meteorPos[2] + (Math.random() - 0.5) * 1.2,
+          (Math.random() - 0.5) * 3.0, 1.0 + Math.random() * 2.5, (Math.random() - 0.5) * 3.0,
+          1.4 + Math.random() * 1.0, -0.5, 0.55 + Math.random() * 0.35,
+          1.0, 0.52 + Math.random() * 0.35, 0.12, 0.9, 0.2, true
+        );
+      }
+      for (let k = 0; k < 2; k++) {
+        this.particles.spawn(
+          this.meteorPos[0] + (Math.random() - 0.5) * 1.6,
+          this.meteorPos[1] + (Math.random() - 0.5) * 1.6,
+          this.meteorPos[2] + (Math.random() - 0.5) * 1.6,
+          (Math.random() - 0.5) * 1.6, 0.6 + Math.random() * 1.4, (Math.random() - 0.5) * 1.6,
+          1.6 + Math.random() * 1.0, 1.8, 2.8 + Math.random() * 1.2,
+          0.22, 0.19, 0.18, 0.55, 0.15, false
+        );
+      }
+    } else if (!this.meteorImpacted) {
+      // Phase 2: IMPACT! Blinding flash, crater deformation, shockwave & ballistic fragments!
+      this.meteorImpacted = true;
+      this.meteorActive = false;
+      this.flash = 1.35;
+      this.shakeAmp = 1.65;
+
+      // Deform terrain into charred glowing impact crater!
+      WORLD.craterActive = true;
+      WORLD.craterHeat = 1.0;
+      this.terrain.rebuild();
+
+      // Trigger expanding shockwave ring & harbor water ripple
+      this.shockwaveR = 1.0;
+      this.shockwaveAlpha = 1.0;
+      this.rippleX = WORLD.craterX;
+      this.rippleZ = WORLD.craterZ + 12.0;
+      this.rippleR = 2.0;
+      this.rippleAmp = 1.4;
+
+      const cx = WORLD.craterX, cy = this.meteorTarget[1], cz = WORLD.craterZ;
+
+      // Blast nearby houses, roofs, trees, vehicles & harbor objects radially outward!
+      for (const e of this.town.entities) {
+        if (e.type === 'church' || e.type === 'bellTower' || e.type === 'bell') continue;
+        const dx = e.pos[0] - cx, dz = e.pos[2] - cz;
+        const dist = Math.hypot(dx, dz);
+        if (dist < WORLD.craterR * 0.92 && (e.type === 'house' || e.type === 'roof' || e.type === 'tree' || e.type === 'lamp')) {
+          // Obliterated at ground zero!
+          e.visible = false;
+        } else if (dist < 26.0) {
+          const force = Math.pow(1.0 - dist / 26.0, 1.4);
+          const nx = dx / (dist || 1), nz = dz / (dist || 1);
+          if (e.type === 'house') {
+            e.crack = clamp(force * 1.4, 0.25, 1.0);
+            if (dist < 14.0) {
+              e.rot[0] += nz * force * 0.42;
+              e.rot[2] -= nx * force * 0.42;
+              e.pos[1] -= force * 0.65;
+              M4.fromTRS(e.mat, e.pos[0], e.pos[1], e.pos[2], e.rot[0], e.rot[1], e.rot[2]);
+            }
+          } else {
+            e.dynamic = true;
+            const imp = (24.0 * force) / Math.max(0.45, e.mass);
+            e.vel[0] += nx * imp;
+            e.vel[1] += (6.0 + 14.0 * force) / Math.max(0.55, e.mass);
+            e.vel[2] += nz * imp;
+            e.angVel = [(Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6];
+          }
+        }
+      }
+
+      // 65 ballistic flaming & charred rock/building fragments arcing across the sky!
+      for (let i = 0; i < 65; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 6.0 + Math.random() * 22.0;
+        const up = 9.0 + Math.random() * 20.0;
+        const hot = i < 32;
+        this.spawnDebris(
+          cx + Math.cos(ang) * (Math.random() * 2.5),
+          cy + 1.0 + Math.random() * 1.5,
+          cz + Math.sin(ang) * (Math.random() * 2.5),
+          Math.cos(ang) * spd, up, Math.sin(ang) * spd,
+          hot ? 4 : (i % 4), 0.65 + Math.random() * 0.9, 0.2, hot
+        );
+      }
+
+      // Massive fiery explosion fireball + mushroom dust plume!
+      for (let i = 0; i < 48; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = Math.random() * 11;
+        this.particles.spawn(
+          cx + (Math.random() - 0.5) * 3, cy + 1.5, cz + (Math.random() - 0.5) * 3,
+          Math.cos(ang) * r, 5 + Math.random() * 14, Math.sin(ang) * r,
+          2.8 + Math.random() * 2.5, 3.2, 1.4 + Math.random() * 1.0,
+          1.0, 0.45 + Math.random() * 0.35, 0.08, 0.95, -2.5, true
+        );
+      }
+      for (let i = 0; i < 42; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = 3 + Math.random() * 14;
+        this.particles.spawn(
+          cx + Math.cos(ang) * 2, cy + 1.0, cz + Math.sin(ang) * 2,
+          Math.cos(ang) * r, 3 + Math.random() * 10, Math.sin(ang) * r,
+          2.4 + Math.random() * 2.2, 2.6, 3.6 + Math.random() * 2.2,
+          0.26, 0.22, 0.20, 0.72, -0.4, false
+        );
+      }
+    } else {
+      // Phase 3: Expanding shockwave, harbor water ripples & persistent smoking glowing crater!
+      const dtImp = t - impactTime;
+      this.shockwaveR = 1.0 + dtImp * 34.0;
+      this.shockwaveAlpha = Math.max(0, 1.0 - dtImp * 0.72);
+
+      this.rippleR = 2.0 + dtImp * 13.0;
+      this.rippleAmp = Math.max(0, 1.35 * Math.exp(-dtImp * 0.42));
+
+      // Glowing hot crater dynamic point light
+      const pulse = 0.85 + 0.15 * Math.sin(time * 5.0);
+      const heat = Math.max(0.35, Math.exp(-dtImp * 0.07));
+      WORLD.craterHeat = heat;
+      this.dynLightPos = [WORLD.craterX, this.meteorTarget[1] + 2.2, WORLD.craterZ];
+      this.dynLightCol = [4.5 * heat * pulse, 1.4 * heat * pulse, 0.25 * heat];
+
+      // Persistent dark smoke & glowing embers rising from the smoking crater!
+      if (Math.random() < 0.85) {
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.random() * WORLD.craterR * 0.7;
+        this.particles.spawn(
+          WORLD.craterX + Math.cos(a) * rr,
+          this.meteorTarget[1] - 1.2,
+          WORLD.craterZ + Math.sin(a) * rr,
+          (Math.random() - 0.5) * 1.4, 2.2 + Math.random() * 2.4, (Math.random() - 0.5) * 1.4,
+          1.8 + Math.random() * 1.4, 1.8, 3.8 + Math.random() * 2.2,
+          0.18, 0.16, 0.15, 0.58, 0.2, false
+        );
+      }
+      if (Math.random() < 0.65) {
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.random() * WORLD.craterR * 0.55;
+        this.particles.spawn(
+          WORLD.craterX + Math.cos(a) * rr,
+          this.meteorTarget[1] - 0.8,
+          WORLD.craterZ + Math.sin(a) * rr,
+          (Math.random() - 0.5) * 2.4, 3.5 + Math.random() * 4.5, (Math.random() - 0.5) * 2.4,
+          0.45 + Math.random() * 0.45, -0.1, 1.2 + Math.random() * 0.9,
+          1.0, 0.48, 0.08, 0.92, -0.5, true
+        );
+      }
+    }
+  }
+
+  // ------------------------------------------------------------
+  // DISASTER 4: TORNADO (Funnel Forms, Sweeps Harbor & Town, Sucks Up & Spins Roofs/Trees/Boats/Debris!)
+  // ------------------------------------------------------------
+  updateTornado(dt, time) {
+    const t = this.t;
+    const dur = 16.5;
+    const u = clamp(t / dur, 0, 1);
+
+    // Smoothly ramp funnel intensity up then taper off at end
+    const form = smoothstep(0.0, 1.4, t) * (1.0 - smoothstep(14.5, 16.5, t));
+    this.tornadoActive = form;
+    this.shakeAmp = Math.max(this.shakeAmp, form * 0.28);
+
+    // Follow winding destructive path from harbor boats -> docks -> pastel town!
+    const path = this.tornadoPath;
+    const segF = u * (path.length - 1);
+    const idx = Math.min(path.length - 2, Math.floor(segF));
+    const f = segF - idx;
+    this.tornadoX = lerp(path[idx][0], path[idx + 1][0], f) + Math.sin(t * 2.3) * 1.4;
+    this.tornadoZ = lerp(path[idx][1], path[idx + 1][1], f) + Math.cos(t * 1.9) * 1.2;
+    this.tornadoY = Math.max(getTerrainHeight(this.tornadoX, this.tornadoZ), 0.0);
+
+    if (form > 0.05) {
+      const tx = this.tornadoX, ty = this.tornadoY, tz = this.tornadoZ;
+      const suctionR = 11.5;
+
+      // Apply TRUE 3D VORTEX PHYSICS (inward centripetal pull + rapid tangential spin + upward lift!)
+      const applyVortex = (obj, liftScale = 1.0) => {
+        const dx = obj.pos[0] - tx;
+        const dz = obj.pos[2] - tz;
+        const dist = Math.hypot(dx, dz);
+        const hAbove = obj.pos[1] - ty;
+        if (dist < suctionR && hAbove < 24.0) {
+          const strength = Math.pow(1.0 - dist / suctionR, 0.75) * form;
+          const invD = 1.0 / (dist + 0.6);
+          const rx = dx * invD, rz = dz * invD;
+          // Tangential CCW swirl vector (-rz, rx)
+          const tangX = -rz, tangZ = rx;
+          const targetOrbitR = 1.6 + clamp(hAbove * 0.28, 0, 6.2);
+          const radialPull = (targetOrbitR - dist) * 6.5;
+
+          const swirlSpd = 18.0 * strength + 6.0;
+          obj.vel[0] = lerp(obj.vel[0], tangX * swirlSpd + rx * radialPull, dt * 4.2);
+          obj.vel[2] = lerp(obj.vel[2], tangZ * swirlSpd + rz * radialPull, dt * 4.2);
+          // Updraft lift stronger near funnel core, flinging outward near top!
+          const lift = (hAbove < 16.0 ? (19.5 * liftScale * strength) : -3.0);
+          obj.vel[1] += lift * dt;
+          if (hAbove > 15.5) {
+            obj.vel[0] += rx * 14.0 * dt;
+            obj.vel[2] += rz * 14.0 * dt;
+          }
+          obj.angVel[0] += (Math.random() - 0.5) * 10.0 * dt;
+          obj.angVel[1] += 8.0 * dt;
+          obj.angVel[2] += (Math.random() - 0.5) * 10.0 * dt;
+          return true;
+        }
+        return false;
+      };
+
+      for (const e of this.town.entities) {
+        if (e.type === 'house' || e.type === 'church' || e.type === 'bellTower' || e.type === 'bell') continue;
+        const dist = Math.hypot(e.pos[0] - tx, e.pos[2] - tz);
+        if (dist < suctionR) {
+          // Rip roofs, trees, boats, crates, umbrellas, stalls, lamps & vehicles right off the ground!
+          if (!e.dynamic && dist < 8.5) {
+            e.dynamic = true;
+            e.vel[1] += 4.5;
+            // Spawn extra splinters/tiles when a roof or tree is ripped loose!
+            if (e.type === 'roof' || e.type === 'tree') {
+              for (let k = 0; k < 3; k++) {
+                this.spawnDebris(e.pos[0], e.pos[1] + 0.8, e.pos[2], (Math.random() - 0.5) * 4, 5, (Math.random() - 0.5) * 4, e.type === 'roof' ? 0 : 3, 0.75, 0.8);
+              }
+            }
+          }
+          if (e.dynamic) {
+            applyVortex(e, 1.35 / Math.pow(Math.max(0.45, e.mass), 0.35));
+          }
+        }
+      }
+
+      // Spin all loose debris inside the vortex too!
+      for (const d of this.debris) {
+        applyVortex(d, 1.45);
+      }
+
+      // Swirling funnel dust, water spray (when over harbor) & dark storm clouds!
+      const overWater = getBaseTerrainHeight(tx, tz) < 0.2;
+      for (let k = 0; k < 5; k++) {
+        const a = time * 8.0 + Math.random() * Math.PI * 2;
+        const h = Math.random() * 20.0;
+        const r = 1.2 + Math.pow(h / 20.0, 1.5) * 6.5;
+        const vx = -Math.sin(a) * 14.0;
+        const vz =  Math.cos(a) * 14.0;
+        const col = (overWater && h < 4.5) ? [0.85, 0.92, 0.96] : [0.36, 0.34, 0.31];
+        this.particles.spawn(
+          tx + Math.cos(a) * r, ty + h, tz + Math.sin(a) * r,
+          vx, 4.5 + Math.random() * 3.0, vz,
+          1.3 + h * 0.14, 1.4, 0.85 + Math.random() * 0.5,
+          col[0], col[1], col[2], 0.52 * form, 0.2, false
+        );
+      }
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Rigid-Body Integration for Dynamic Town Entities & Spawned Debris
+  // ------------------------------------------------------------
+  integrateDynamicEntities(dt, time) {
+    for (const e of this.town.entities) {
+      if (!e.dynamic || !e.visible) continue;
+
+      // Gravity
+      e.vel[1] -= 15.5 * dt;
+
+      // Buoyancy & water drag when in ocean/tsunami water
+      const wH = getWaterHeight(e.pos[0], e.pos[2], time, this);
+      const tH = getTerrainHeight(e.pos[0], e.pos[2]);
+      if (wH > tH + 0.05 && e.pos[1] < wH + 0.2) {
+        const depth = clamp(wH - e.pos[1], 0, 3.0);
+        e.vel[1] += (16.5 + depth * 12.0 * Math.max(0.4, e.buoyancy)) * dt;
+        e.vel[0] *= Math.exp(-1.5 * dt);
+        e.vel[1] *= Math.exp(-2.8 * dt);
+        e.vel[2] *= Math.exp(-1.5 * dt);
+        e.angVel[0] *= Math.exp(-2.0 * dt);
+        e.angVel[1] *= Math.exp(-2.0 * dt);
+        e.angVel[2] *= Math.exp(-2.0 * dt);
+      }
+
+      // Integrate position & rotation
+      e.pos[0] += e.vel[0] * dt;
+      e.pos[1] += e.vel[1] * dt;
+      e.pos[2] += e.vel[2] * dt;
+      e.rot[0] += e.angVel[0] * dt;
+      e.rot[1] += e.angVel[1] * dt;
+      e.rot[2] += e.angVel[2] * dt;
+
+      // Ground collision + bounce + sliding friction
+      const floorY = tH + e.radius * 0.22;
+      if (e.pos[1] < floorY) {
+        e.pos[1] = floorY;
+        if (e.vel[1] < -2.0) e.vel[1] = -e.vel[1] * 0.28;
+        else e.vel[1] = 0;
+        e.vel[0] *= Math.exp(-3.8 * dt);
+        e.vel[2] *= Math.exp(-3.8 * dt);
+        e.angVel[0] *= Math.exp(-4.5 * dt);
+        e.angVel[1] *= Math.exp(-4.5 * dt);
+        e.angVel[2] *= Math.exp(-4.5 * dt);
+      }
+
+      // Clamp to world bounds
+      e.pos[0] = clamp(e.pos[0], -58, 58);
+      e.pos[2] = clamp(e.pos[2], -46, 58);
+
+      M4.fromTRS(e.mat, e.pos[0], e.pos[1], e.pos[2], e.rot[0], e.rot[1], e.rot[2], e.scale[0], e.scale[1], e.scale[2]);
+    }
+  }
+
+  integrateDebris(dt, time) {
+    for (const d of this.debris) {
+      d.vel[1] -= 16.5 * dt;
+
+      const wH = getWaterHeight(d.pos[0], d.pos[2], time, this);
+      const tH = getTerrainHeight(d.pos[0], d.pos[2]);
+
+      if (wH > tH + 0.05 && d.pos[1] < wH + 0.15 && d.buoyancy > 0.5) {
+        const depth = clamp(wH - d.pos[1], 0, 2.0);
+        d.vel[1] += (17.5 + depth * 11.0 * d.buoyancy) * dt;
+        d.vel[0] *= Math.exp(-1.4 * dt);
+        d.vel[1] *= Math.exp(-3.2 * dt);
+        d.vel[2] *= Math.exp(-1.4 * dt);
+      }
+
+      d.pos[0] += d.vel[0] * dt;
+      d.pos[1] += d.vel[1] * dt;
+      d.pos[2] += d.vel[2] * dt;
+      d.rot[0] += d.angVel[0] * dt;
+      d.rot[1] += d.angVel[1] * dt;
+      d.rot[2] += d.angVel[2] * dt;
+
+      const floorY = tH + 0.18;
+      if (d.pos[1] < floorY) {
+        d.pos[1] = floorY;
+        if (d.vel[1] < -2.5) d.vel[1] = -d.vel[1] * 0.34;
+        else d.vel[1] = 0;
+        d.vel[0] *= Math.exp(-4.2 * dt);
+        d.vel[2] *= Math.exp(-4.2 * dt);
+        d.angVel[0] *= Math.exp(-5.0 * dt);
+        d.angVel[1] *= Math.exp(-5.0 * dt);
+        d.angVel[2] *= Math.exp(-5.0 * dt);
+      }
+
+      // Hot meteor fragments emit trailing smoke wisps while flying or smoldering!
+      if (d.hot && Math.random() < 0.22) {
+        this.particles.spawn(
+          d.pos[0], d.pos[1] + 0.2, d.pos[2],
+          (Math.random() - 0.5) * 0.6, 1.0 + Math.random() * 1.2, (Math.random() - 0.5) * 0.6,
+          0.45, 0.6, 1.1,
+          0.25, 0.22, 0.20, 0.45, 0.1, false
+        );
+      }
+
+      M4.fromTRS(d.mat, d.pos[0], d.pos[1], d.pos[2], d.rot[0], d.rot[1], d.rot[2], d.scale[0], d.scale[1], d.scale[2]);
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Peaceful & Reactive Town Life Animations
+  // ------------------------------------------------------------
+  updateBoats(dt, time) {
+    for (const e of this.town.entities) {
+      if ((e.type !== 'boat' && e.type !== 'buoy') || e.dynamic || !e.visible) continue;
+      const x = e.pos[0], z = e.pos[2];
+      const wH = getWaterHeight(x, z, time, this);
+      const tH = getTerrainHeight(x, z);
+
+      if (wH > tH + 0.12) {
+        // Bobbing, pitching & rolling smoothly on real-time ocean waves!
+        const wF = getWaterHeight(x + Math.sin(e.rot[1]) * 1.2, z + Math.cos(e.rot[1]) * 1.2, time, this);
+        const wR = getWaterHeight(x + Math.cos(e.rot[1]) * 0.7, z - Math.sin(e.rot[1]) * 0.7, time, this);
+        e.pos[1] = wH;
+        const pitch = clamp((wH - wF) * 0.45, -0.45, 0.45);
+        const roll = clamp((wR - wH) * 0.55, -0.5, 0.5);
+        e.rot[0] = lerp(e.rot[0], pitch, dt * 6.0);
+        e.rot[2] = lerp(e.rot[2], roll, dt * 6.0);
+      } else {
+        // Stranded on exposed seabed during Tsunami drawback — visibly tilts sideways!
+        e.pos[1] = lerp(e.pos[1], tH + 0.28, dt * 5.0);
+        e.rot[2] = lerp(e.rot[2], (e.phase > 3.1 ? 0.42 : -0.42), dt * 3.5);
+      }
+      M4.fromTRS(e.mat, e.pos[0], e.pos[1], e.pos[2], e.rot[0], e.rot[1], e.rot[2], e.scale[0], e.scale[1], e.scale[2]);
+    }
+  }
+
+  updateVehicles(dt, time) {
+    for (const v of [this.town.busEnt, this.town.scooterEnt]) {
+      if (!v || v.dynamic || !v.visible) continue;
+      v.roadU += v.roadDir * v.roadSpeed * dt;
+      if (v.roadU > 0.94) { v.roadU = 0.94; v.roadDir = -1; }
+      if (v.roadU < 0.06) { v.roadU = 0.06; v.roadDir = 1; }
+      const s = sampleRoad(v.roadU);
+      const yaw = v.roadDir > 0 ? s.yaw : (s.yaw + Math.PI);
+      // Slight lane offset so bus and scooter pass cleanly without colliding
+      const laneOff = v === this.town.busEnt ? 0.42 : -0.42;
+      v.pos[0] = s.x + Math.cos(s.yaw) * laneOff;
+      v.pos[2] = s.z - Math.sin(s.yaw) * laneOff;
+      v.pos[1] = getTerrainHeight(v.pos[0], v.pos[2]);
+      v.rot[1] = yaw;
+      M4.fromTRS(v.mat, v.pos[0], v.pos[1], v.pos[2], 0, yaw, 0, v.scale[0], v.scale[1], v.scale[2]);
+    }
+  }
+
+  updatePeople(dt, time) {
+    for (const p of this.town.people) {
+      let moving = false;
+      let moveSpeed = 0;
+
+      if (p.panicking && p.panicTarget) {
+        // Panicking! Sprint frantically uphill toward higher ground, steering away from tornado/crater!
+        let tx = p.panicTarget[0], tz = p.panicTarget[1];
+        if (this.active === 'tornado' && this.tornadoActive > 0.1) {
+          const dx = p.pos[0] - this.tornadoX, dz = p.pos[2] - this.tornadoZ;
+          const d = Math.hypot(dx, dz);
+          if (d < 14.0) {
+            tx = p.pos[0] + (dx / (d || 1)) * 12.0;
+            tz = Math.min(-14, p.pos[2] + (dz / (d || 1)) * 10.0);
+          }
+        }
+        const dx = tx - p.pos[0], dz = tz - p.pos[2];
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.8) {
+          const runSpd = 3.6 + (p.role === 'child' ? 0.5 : 0);
+          const step = Math.min(dist, runSpd * dt);
+          p.pos[0] = clamp(p.pos[0] + (dx / dist) * step, -24, 24);
+          p.pos[2] = clamp(p.pos[2] + (dz / dist) * step, -30, 12);
+          p.pos[1] = getTerrainHeight(p.pos[0], p.pos[2]);
+          p.yaw = Math.atan2(dx, dz);
+          moving = true;
+          moveSpeed = runSpd;
+        } else {
+          // Reached high ground — look back toward harbor anxiously
+          p.yaw = Math.atan2(-p.pos[0], 10 - p.pos[2]);
+        }
+      } else if (p.role === 'stroll' || p.role === 'child') {
+        const wp = p.waypoints[p.wpIdx];
+        const dx = wp[0] - p.pos[0], dz = wp[1] - p.pos[2];
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.75) {
+          p.wpIdx = (p.wpIdx + 1) % p.waypoints.length;
+        } else {
+          const step = p.speed * dt;
+          p.pos[0] += (dx / dist) * step;
+          p.pos[2] += (dz / dist) * step;
+          p.pos[1] = getTerrainHeight(p.pos[0], p.pos[2]);
+          // Smooth heading turn
+          const targetYaw = Math.atan2(dx, dz);
+          let diff = targetYaw - p.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          p.yaw += diff * Math.min(1, dt * 6.0);
+          moving = true;
+          moveSpeed = p.speed;
+        }
+      }
+
+      // Articulated Limb Animation (real swinging arms & legs — never sliding!)
+      const sh = p.scaleH, sw = p.scaleW;
+      let legSwing = 0, armSwing = 0, armRaise = 0, torsoPitch = 0, bob = 0;
+
+      if (moving) {
+        p.walkPhase += dt * (moveSpeed * 4.4);
+        const s = Math.sin(p.walkPhase);
+        legSwing = s * (p.panicking ? 0.85 : 0.58);
+        armSwing = -s * (p.panicking ? 0.95 : 0.48);
+        armRaise = p.panicking ? 2.35 + Math.sin(p.walkPhase * 1.4) * 0.3 : 0; // arms thrown up in panic!
+        bob = Math.abs(Math.cos(p.walkPhase)) * 0.08 * sh;
+        torsoPitch = p.panicking ? 0.18 : 0.04;
+      } else if (p.role === 'cafe' && !p.panicking) {
+        // Seated posture at cafe table!
+        legSwing = -1.35; // thighs forward seated
+        armSwing = Math.sin(time * 1.8 + p.walkPhase) * 0.14 - 0.55;
+        bob = -0.22 * sh;
+      } else if (p.role === 'fisherman' && !p.panicking) {
+        // Bending & lifting crates beside boat!
+        const liftCycle = Math.sin(time * 2.2 + p.walkPhase);
+        torsoPitch = 0.25 + liftCycle * 0.22;
+        armSwing = -0.65 - liftCycle * 0.45;
+      } else if (p.panicking) {
+        // Standing on high ground waving arms
+        armRaise = 2.1 + Math.sin(time * 9.0 + p.walkPhase) * 0.35;
+      }
+
+      const hipY = p.pos[1] + 0.54 * sh + bob;
+      const cy = Math.cos(p.yaw), sy = Math.sin(p.yaw);
+      const rightX = cy, rightZ = -sy;
+
+      // Torso + Head
+      M4.fromTRS(p.matTorso, p.pos[0], hipY, p.pos[2], torsoPitch, p.yaw, 0, sw, sh, sw);
+
+      // Left & Right Arms (at shoulder joints)
+      const shY = hipY + 0.52 * sh;
+      const shOff = 0.23 * sw;
+      const lArmX = p.pos[0] - rightX * shOff, lArmZ = p.pos[2] - rightZ * shOff;
+      const rArmX = p.pos[0] + rightX * shOff, rArmZ = p.pos[2] + rightZ * shOff;
+      if (p.panicking) {
+        M4.fromTRS(p.matLArm, lArmX, shY, lArmZ, -armRaise, p.yaw,  0.35, sw, sh, sw);
+        M4.fromTRS(p.matRArm, rArmX, shY, rArmZ, -armRaise, p.yaw, -0.35, sw, sh, sw);
+      } else {
+        M4.fromTRS(p.matLArm, lArmX, shY, lArmZ,  armSwing, p.yaw,  0.08, sw, sh, sw);
+        M4.fromTRS(p.matRArm, rArmX, shY, rArmZ, -armSwing, p.yaw, -0.08, sw, sh, sw);
+      }
+
+      // Left & Right Legs (at hip joints)
+      const hipOff = 0.10 * sw;
+      const lLegX = p.pos[0] - rightX * hipOff, lLegZ = p.pos[2] - rightZ * hipOff;
+      const rLegX = p.pos[0] + rightX * hipOff, rLegZ = p.pos[2] + rightZ * hipOff;
+      const lAngle = (p.role === 'cafe' && !p.panicking) ? -1.35 : legSwing;
+      const rAngle = (p.role === 'cafe' && !p.panicking) ? -1.35 : -legSwing;
+      M4.fromTRS(p.matLLeg, lLegX, hipY, lLegZ, lAngle, p.yaw, 0, sw, sh, sw);
+      M4.fromTRS(p.matRLeg, rLegX, hipY, rLegZ, rAngle, p.yaw, 0, sw, sh, sw);
+    }
+  }
+
+  updateSeagulls(dt, time) {
+    const panicBoost = (this.active !== 'none') ? 1.85 : 1.0;
+    for (const g of this.town.seagulls) {
+      g.angle += g.speed * panicBoost * dt;
+      const x = g.cx + Math.cos(g.angle) * g.radius;
+      const z = g.cz + Math.sin(g.angle) * g.radius;
+      const y = g.alt + Math.sin(time * 1.4 + g.flapPhase) * 1.1 + (this.active !== 'none' ? 3.5 : 0);
+      const yaw = Math.atan2(-Math.sin(g.angle) * g.speed, Math.cos(g.angle) * g.speed);
+      const bank = g.speed > 0 ? -0.26 : 0.26;
+      const flap = Math.sin(time * g.flapSpeed * panicBoost + g.flapPhase) * 0.55;
+
+      M4.fromTRS(g.matBody, x, y, z, 0, yaw, bank);
+      M4.fromTRS(g.matLW, x, y, z, 0, yaw, bank + flap, -1, 1, 1);
+      M4.fromTRS(g.matRW, x, y, z, 0, yaw, bank - flap,  1, 1, 1);
+    }
+  }
+
+  updateChimneySmoke(dt) {
+    this.smokeTimer += dt;
+    if (this.smokeTimer < 0.24) return;
+    this.smokeTimer = 0;
+    for (const ch of this.town.chimneys) {
+      if (!ch.house.visible || ch.house.collapsed) continue;
+      if (Math.random() > 0.55) continue;
+      this.particles.spawn(
+        ch.pos[0], ch.pos[1], ch.pos[2],
+        0.35 + Math.random() * 0.3, 0.75 + Math.random() * 0.45, (Math.random() - 0.5) * 0.25,
+        0.28, 0.48, 3.4 + Math.random() * 1.4,
+        0.92, 0.90, 0.87, 0.34, 0.04, false
+      );
+    }
+  }
+}
+
+
+// ============================================================
+// 06_audio_ui_main.js — Procedural Web Audio, Day-to-Night Cycle, Orbit Camera & 4-Pass Renderer
+// ============================================================
+'use strict';
+
+// ============================================================
+// Zero-Dependency Procedural Web Audio Soundscape
+// ============================================================
+class DisasterAudio {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.noiseBuf = null;
+    this.activeNodes = [];
+    this.ambientStarted = false;
+  }
+
+  unlock() {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    this.ctx = new AC();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = 0.28;
+    this.master.connect(this.ctx.destination);
+
+    // Pre-generate 3-second white noise buffer
+    const sr = this.ctx.sampleRate;
+    this.noiseBuf = this.ctx.createBuffer(1, sr * 3, sr);
+    const data = this.noiseBuf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+    this.startOceanAmbience();
+  }
+
+  startOceanAmbience() {
+    if (!this.ctx || this.ambientStarted) return;
+    this.ambientStarted = true;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    src.loop = true;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.value = 340;
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0.08;
+    // Slow LFO modulating ocean surf swell
+    const lfo = this.ctx.createOscillator();
+    lfo.frequency.value = 0.14;
+    const lfoG = this.ctx.createGain();
+    lfoG.gain.value = 130;
+    lfo.connect(lfoG).connect(filt.frequency);
+    src.connect(filt).connect(gain).connect(this.master);
+    src.start();
+    lfo.start();
+  }
+
+  stopDisaster() {
+    const now = this.ctx ? this.ctx.currentTime : 0;
+    for (const n of this.activeNodes) {
+      try {
+        if (n.gain) n.gain.setTargetAtTime(0.0001, now, 0.08);
+        if (n.stop) n.stop(now + 0.35);
+      } catch (_) {}
+    }
+    this.activeNodes.length = 0;
+  }
+
+  makeNoiseLoop(filterType, freq, q = 1.0) {
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    src.loop = true;
+    const filt = this.ctx.createBiquadFilter();
+    filt.type = filterType;
+    filt.frequency.value = freq;
+    filt.Q.value = q;
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0.0001;
+    src.connect(filt).connect(gain).connect(this.master);
+    src.start();
+    this.activeNodes.push(src, gain);
+    return { src, filt, gain };
+  }
+
+  playTsunami() {
+    this.unlock();
+    if (!this.ctx) return;
+    this.stopDisaster();
+    const now = this.ctx.currentTime;
+    const { filt, gain } = this.makeNoiseLoop('lowpass', 180, 0.8);
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(0.15, now + 3.0);
+    gain.gain.linearRampToValueAtTime(0.85, now + 6.0);
+    gain.gain.linearRampToValueAtTime(0.35, now + 12.0);
+    gain.gain.linearRampToValueAtTime(0.001, now + 17.5);
+    filt.frequency.setValueAtTime(160, now);
+    filt.frequency.linearRampToValueAtTime(920, now + 6.2);
+    filt.frequency.linearRampToValueAtTime(280, now + 16.0);
+  }
+
+  playEarthquake() {
+    this.unlock();
+    if (!this.ctx) return;
+    this.stopDisaster();
+    const now = this.ctx.currentTime;
+    const { gain } = this.makeNoiseLoop('lowpass', 110, 1.8);
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(0.95, now + 0.8);
+    gain.gain.setValueAtTime(0.8, now + 7.5);
+    gain.gain.linearRampToValueAtTime(0.001, now + 11.8);
+
+    // Sub-bass seismic rumble oscillator
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.value = 42;
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(0.38, now + 0.7);
+    og.gain.linearRampToValueAtTime(0.001, now + 11.5);
+    osc.connect(og).connect(this.master);
+    osc.start(now);
+    osc.stop(now + 12.0);
+    this.activeNodes.push(osc, og);
+  }
+
+  playMeteor() {
+    this.unlock();
+    if (!this.ctx) return;
+    this.stopDisaster();
+    const now = this.ctx.currentTime;
+    // Supersonic descending roar (0..2.15s)
+    const { filt, gain } = this.makeNoiseLoop('bandpass', 1200, 1.5);
+    filt.frequency.setValueAtTime(1400, now);
+    filt.frequency.exponentialRampToValueAtTime(260, now + 2.15);
+    gain.gain.setValueAtTime(0.02, now);
+    gain.gain.linearRampToValueAtTime(0.6, now + 2.1);
+    gain.gain.linearRampToValueAtTime(0.001, now + 2.3);
+
+    // Impact boom at t = 2.15s!
+    const boomT = now + 2.15;
+    const boomOsc = this.ctx.createOscillator();
+    boomOsc.type = 'sine';
+    boomOsc.frequency.setValueAtTime(115, boomT);
+    boomOsc.frequency.exponentialRampToValueAtTime(24, boomT + 1.4);
+    const boomG = this.ctx.createGain();
+    boomG.gain.setValueAtTime(0.0001, now);
+    boomG.gain.setValueAtTime(1.0, boomT);
+    boomG.gain.exponentialRampToValueAtTime(0.001, boomT + 2.2);
+    boomOsc.connect(boomG).connect(this.master);
+    boomOsc.start(boomT);
+    boomOsc.stop(boomT + 2.3);
+
+    const blast = this.makeNoiseLoop('lowpass', 650, 0.7);
+    blast.gain.gain.setValueAtTime(0.0001, now);
+    blast.gain.gain.setValueAtTime(0.95, boomT);
+    blast.gain.gain.exponentialRampToValueAtTime(0.06, boomT + 2.8);
+    blast.gain.gain.linearRampToValueAtTime(0.001, boomT + 9.0);
+    this.activeNodes.push(boomOsc, boomG);
+  }
+
+  playTornado() {
+    this.unlock();
+    if (!this.ctx) return;
+    this.stopDisaster();
+    const now = this.ctx.currentTime;
+    const { filt, gain } = this.makeNoiseLoop('bandpass', 320, 2.2);
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(0.75, now + 1.8);
+    gain.gain.setValueAtTime(0.72, now + 13.5);
+    gain.gain.linearRampToValueAtTime(0.001, now + 16.5);
+
+    const lfo = this.ctx.createOscillator();
+    lfo.frequency.value = 0.65;
+    const lg = this.ctx.createGain();
+    lg.gain.value = 180;
+    lfo.connect(lg).connect(filt.frequency);
+    lfo.start(now);
+    lfo.stop(now + 16.6);
+    this.activeNodes.push(lfo);
+  }
+}
+
+// ============================================================
+// Slow Day-to-Night Atmospheric Lighting Cycle
+// Starts at gorgeous warm Golden Hour (cycle = 0.0 -> sunset -> night -> dawn -> morning)
+// ============================================================
+function computeAtmosphere(cycle01) {
+  // cycle01 in [0, 1):
+  // 0.00: warm golden hour (late afternoon sun low in the west)
+  // 0.22: rich sunset
+  // 0.42: deep starry night (windows, street lamps & lighthouse beam shimmering!)
+  // 0.72: rose-gold dawn
+  // 0.88: bright Mediterranean afternoon -> loops smoothly back to golden hour!
+  const ang = cycle01 * Math.PI * 2.0;
+  // Sun elevation: starts at +0.26 (golden hour!), dips below horizon at night (-0.42), rises to +0.58 at midday
+  const sunY = Math.sin(ang + 2.55) * 0.56 + 0.08;
+  const sunX = -Math.cos(ang + 2.55) * 0.82;
+  const sunZ = -0.35 + Math.sin(ang) * 0.32;
+  const len = Math.hypot(sunX, sunY, sunZ) || 1;
+  const sunDir = [sunX / len, sunY / len, sunZ / len];
+
+  const night = smoothstep(0.08, -0.14, sunY);
+  const sunset = Math.exp(-Math.pow((sunY - 0.14) / 0.19, 2.0));
+  const day = smoothstep(0.04, 0.35, sunY);
+
+  // Sky Zenith (linear RGB)
+  const zenDay   = [0.10, 0.30, 0.68];
+  const zenGold  = [0.11, 0.22, 0.48];
+  const zenNight = [0.008, 0.016, 0.045];
+  const skyZenith = [0, 1, 2].map(i =>
+    lerp(lerp(zenNight[i], zenDay[i], day), zenGold[i], sunset * 0.75)
+  );
+
+  // Sky Horizon (warm golden-peach at golden hour, deep indigo at night)
+  const horDay   = [0.52, 0.70, 0.86];
+  const horGold  = [0.96, 0.52, 0.22];
+  const horNight = [0.022, 0.042, 0.095];
+  const skyHorizon = [0, 1, 2].map(i =>
+    lerp(lerp(horNight[i], horDay[i], day), horGold[i], sunset * 0.88)
+  );
+
+  // Sun Light Color
+  const sunDay  = [1.05, 0.96, 0.84];
+  const sunGold = [1.35, 0.68, 0.28];
+  const sunColor = [0, 1, 2].map(i => lerp(sunDay[i], sunGold[i], sunset * 0.88));
+
+  return { sunDir, skyZenith, skyHorizon, sunColor, night };
+}
+
+// ============================================================
+// Main Application Bootstrap & Render Loop
+// ============================================================
+function initDisasterTown() {
+  const canvas = document.getElementById('glCanvas');
+  const gl = canvas.getContext('webgl2', {
+    antialias: true,
+    alpha: false,
+    preserveDrawingBuffer: true,
+    powerPreference: 'high-performance',
+  });
+  if (!gl) {
+    document.body.innerHTML = '<div style="color:#fff;padding:40px;font-family:sans-serif">WebGL2 is required to view The Disaster Town.</div>';
+    return;
+  }
+
+  // Compile all 6 shader programs
+  const progShadow   = createProgram(gl, SHADOW_VS, SHADOW_FS, 'shadow');
+  const progSky      = createProgram(gl, SKY_VS, SKY_FS, 'sky');
+  const progMain     = createProgram(gl, MAIN_VS, MAIN_FS, 'main');
+  const progWater    = createProgram(gl, WATER_VS, WATER_FS, 'water');
+  const progFX       = createProgram(gl, FX_VS, FX_FS, 'fx');
+  const progParticle = createProgram(gl, PARTICLE_VS, PARTICLE_FS, 'particle');
+
+  // Empty VAO for fullscreen sky triangle
+  const emptyVAO = gl.createVertexArray();
+
+  // Framebuffers: Shadow Map (2048x2048) & Planar Water Reflection (512x288)
+  const shadowFBO = createShadowFBO(gl, 2048);
+  const reflFBO   = createReflectionFBO(gl, 512, 288);
+
+  // Build World, Terrain, Ocean, Handcrafted Town & Disasters
+  const terrain = new TerrainMesh(gl);
+  const ocean   = createOceanMesh(gl);
+  const town    = buildTownScene(gl);
+  const particles = new ParticleSystem(gl, 900);
+  const audio   = new DisasterAudio();
+  const sim     = new DisasterSimulator(town, terrain, particles, audio);
+
+  // Camera State — Default Cinematic Wide Shot showing the whole town, harbor, lighthouse, bell tower & sea!
+  const cam = {
+    target: [0.0, 4.2, -2.5],
+    yaw: 0.22,
+    pitch: 0.34,
+    dist: 55.0,
+    targetYaw: 0.22,
+    targetPitch: 0.34,
+    targetDist: 55.0,
+    fov: 43 * Math.PI / 180,
+    dragging: false,
+    lastX: 0, lastY: 0,
+    pinchDist: 0,
+  };
+
+  // Optional Mouse Orbit & Zoom + Touch support
+  canvas.addEventListener('pointerdown', (e) => {
+    audio.unlock();
+    cam.dragging = true;
+    cam.lastX = e.clientX;
+    cam.lastY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!cam.dragging) return;
+    const dx = e.clientX - cam.lastX;
+    const dy = e.clientY - cam.lastY;
+    cam.lastX = e.clientX;
+    cam.lastY = e.clientY;
+    cam.targetYaw -= dx * 0.0055;
+    cam.targetPitch = clamp(cam.targetPitch + dy * 0.0045, 0.11, 1.12);
+  });
+  const endDrag = () => { cam.dragging = false; };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    cam.targetDist = clamp(cam.targetDist + e.deltaY * 0.045, 22.0, 96.0);
+  }, { passive: false });
+
+  // Bind the 5 exact Disaster Control Panel Buttons
+  const btns = {
+    tsunami:    document.getElementById('btn-tsunami'),
+    earthquake: document.getElementById('btn-earthquake'),
+    meteor:     document.getElementById('btn-meteor'),
+    tornado:    document.getElementById('btn-tornado'),
+    reset:      document.getElementById('btn-reset'),
+  };
+
+  function setActiveButton(name) {
+    for (const [k, el] of Object.entries(btns)) {
+      if (!el) continue;
+      el.classList.toggle('active', k === name);
+    }
+  }
+
+  btns.tsunami.addEventListener('click',    () => { sim.trigger('tsunami'); setActiveButton('tsunami'); });
+  btns.earthquake.addEventListener('click', () => { sim.trigger('earthquake'); setActiveButton('earthquake'); });
+  btns.meteor.addEventListener('click',     () => { sim.trigger('meteor'); setActiveButton('meteor'); });
+  btns.tornado.addEventListener('click',    () => { sim.trigger('tornado'); setActiveButton('tornado'); });
+  btns.reset.addEventListener('click',      () => { sim.reset(true); setActiveButton(''); });
+
+  // Responsive Canvas Resize
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // Reusable Matrices
+  const matProj = M4.create();
+  const matView = M4.create();
+  const matVP   = M4.create();
+  const matInvVP = M4.create();
+  const matReflView = M4.create();
+  const matReflVP   = M4.create();
+  const matReflInvVP = M4.create();
+  const matLightProj = M4.create();
+  const matLightView = M4.create();
+  const matLightVP   = M4.create();
+  const matId   = M4.create();
+  const matTemp = M4.create();
+
+  M4.ortho(matLightProj, -44, 44, -44, 44, 5, 130);
+
+  // Slow continuous day-to-night cycle (84s per full cycle, starts at warm golden hour!)
+  let cyclePhase = 0.0;
+  let elapsed = 0.0;
+  let lastNow = performance.now();
+
+  // Helper to draw all solid world geometry (used by Shadow, Reflection & Main passes!)
+  function drawSolidMesh(mesh, modelMat, prog, isShadow, crack = 0) {
+    gl.uniformMatrix4fv(prog.u.uModel, false, modelMat);
+    if (!isShadow && prog.u.uCrack) gl.uniform1f(prog.u.uCrack, crack);
+    gl.bindVertexArray(mesh.vao);
+    gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+  }
+
+  function drawAllSolidScene(prog, isShadow) {
+    // 1. Dynamic Terrain
+    drawSolidMesh(terrain, matId, prog, isShadow, 0);
+    // 2. Static Harbor & Town Infrastructure
+    drawSolidMesh(town.staticMesh, matId, prog, isShadow, 0);
+    // 3. Dynamic Entities (Houses, Roofs, Bell Tower, Boats, Trees, Crates, Market, Cafe, Vehicles, Cat)
+    for (let i = 0; i < town.entities.length; i++) {
+      const e = town.entities[i];
+      if (!e.visible) continue;
+      drawSolidMesh(e.mesh, e.mat, prog, isShadow, e.crack);
+    }
+    // 4. Articulated Townspeople
+    for (let i = 0; i < town.people.length; i++) {
+      const p = town.people[i];
+      const v = p.variant;
+      drawSolidMesh(v.torso, p.matTorso, prog, isShadow, 0);
+      drawSolidMesh(v.arm,   p.matLArm,  prog, isShadow, 0);
+      drawSolidMesh(v.arm,   p.matRArm,  prog, isShadow, 0);
+      drawSolidMesh(v.leg,   p.matLLeg,  prog, isShadow, 0);
+      drawSolidMesh(v.leg,   p.matRLeg,  prog, isShadow, 0);
+    }
+    // 5. Flapping Seagulls
+    for (let i = 0; i < town.seagulls.length; i++) {
+      const g = town.seagulls[i];
+      drawSolidMesh(town.gullMeshes.body, g.matBody, prog, isShadow, 0);
+      drawSolidMesh(town.gullMeshes.wing, g.matLW,   prog, isShadow, 0);
+      drawSolidMesh(town.gullMeshes.wing, g.matRW,   prog, isShadow, 0);
+    }
+    // 6. Spawned Rigid-Body Debris / Fragments
+    for (let i = 0; i < sim.debris.length; i++) {
+      const d = sim.debris[i];
+      drawSolidMesh(d.mesh, d.mat, prog, isShadow, 0);
+    }
+    // 7. Blazing Meteor Fireball (during atmospheric entry)
+    if (sim.meteorActive) {
+      M4.fromTRS(matTemp, sim.meteorPos[0], sim.meteorPos[1], sim.meteorPos[2], elapsed * 4, elapsed * 3, 0);
+      drawSolidMesh(town.meteorMesh, matTemp, prog, isShadow, 0);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  function renderSkyPass(invVP, camPos, atm) {
+    gl.depthMask(false);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(progSky.prog);
+    gl.uniformMatrix4fv(progSky.u.uInvVP, false, invVP);
+    gl.uniform3fv(progSky.u.uCamPos, camPos);
+    gl.uniform3fv(progSky.u.uSunDir, atm.sunDir);
+    gl.uniform3fv(progSky.u.uSkyZenith, atm.skyZenith);
+    gl.uniform3fv(progSky.u.uSkyHorizon, atm.skyHorizon);
+    gl.uniform3fv(progSky.u.uSunColor, atm.sunColor);
+    gl.uniform1f(progSky.u.uNight, atm.night);
+    gl.uniform1f(progSky.u.uStorm, sim.storm);
+    gl.uniform1f(progSky.u.uFlash, sim.flash);
+    gl.uniform1f(progSky.u.uTime, elapsed);
+    gl.bindVertexArray(emptyVAO);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+  }
+
+  function bindMainUniforms(vp, camPos, atm, lhPos, lhDir, clipY) {
+    gl.useProgram(progMain.prog);
+    gl.uniformMatrix4fv(progMain.u.uVP, false, vp);
+    gl.uniformMatrix4fv(progMain.u.uLightVP, false, matLightVP);
+    gl.uniform1f(progMain.u.uTime, elapsed);
+    gl.uniform1f(progMain.u.uWind, sim.wind);
+    gl.uniform3fv(progMain.u.uQuakeOffset, sim.quakeOffset);
+    gl.uniform1f(progMain.u.uQuakeAmp, sim.quakeAmp);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, shadowFBO.depthTex);
+    gl.uniform1i(progMain.u.uShadowMap, 0);
+
+    gl.uniform3fv(progMain.u.uCamPos, camPos);
+    gl.uniform3fv(progMain.u.uSunDir, atm.sunDir);
+    gl.uniform3fv(progMain.u.uSunColor, atm.sunColor);
+    gl.uniform3fv(progMain.u.uSkyZenith, atm.skyZenith);
+    gl.uniform3fv(progMain.u.uSkyHorizon, atm.skyHorizon);
+    gl.uniform1f(progMain.u.uNight, atm.night);
+    gl.uniform1f(progMain.u.uStorm, sim.storm);
+    gl.uniform1f(progMain.u.uFlash, sim.flash);
+    gl.uniform1f(progMain.u.uClipY, clipY);
+    gl.uniform1f(progMain.u.uWetLine, sim.wetLine);
+    gl.uniform3fv(progMain.u.uDynLightPos, sim.dynLightPos);
+    gl.uniform3fv(progMain.u.uDynLightCol, sim.dynLightCol);
+    gl.uniform3fv(progMain.u.uLhPos, lhPos);
+    gl.uniform3fv(progMain.u.uLhDir, lhDir);
+  }
+
+  // Expose lightweight inspection hook for verification without cluttering UI
+  window.__disasterTown = {
+    trigger: (k) => { sim.trigger(k); setActiveButton(k); },
+    reset: () => { sim.reset(false); setActiveButton(''); },
+    setCycle: (c) => { cyclePhase = c; },
+    step: (sec) => { const n = Math.ceil(sec / 0.033); for (let i = 0; i < n; i++) { elapsed += 0.033; sim.update(0.033, elapsed); } },
+    getState: () => ({ active: sim.active, t: sim.t, cyclePhase, debris: sim.debris.length, particles: particles.particles.length, crater: WORLD.craterActive })
+  };
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min((now - lastNow) * 0.001, 0.05);
+    lastNow = now;
+    elapsed += dt;
+    cyclePhase = (cyclePhase + dt / 88.0) % 1.0;
+
+    // Step simulation
+    sim.update(dt, elapsed);
+
+    // Smooth camera damping + dynamic impact shake
+    cam.yaw   = lerp(cam.yaw,   cam.targetYaw,   Math.min(1, dt * 8));
+    cam.pitch = lerp(cam.pitch, cam.targetPitch, Math.min(1, dt * 8));
+    cam.dist  = lerp(cam.dist,  cam.targetDist,  Math.min(1, dt * 8));
+
+    const sx = (Math.sin(elapsed * 47.0) * 0.6 + Math.cos(elapsed * 31.0) * 0.4) * sim.shakeAmp;
+    const sy = (Math.cos(elapsed * 53.0) * 0.6 + Math.sin(elapsed * 37.0) * 0.4) * sim.shakeAmp;
+
+    const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+    const camPos = [
+      cam.target[0] + Math.sin(cam.yaw) * cp * cam.dist + sx,
+      cam.target[1] + sp * cam.dist + sy,
+      cam.target[2] + Math.cos(cam.yaw) * cp * cam.dist
+    ];
+    const camTarget = [cam.target[0] + sx * 0.4, cam.target[1] + sy * 0.4, cam.target[2]];
+
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    M4.perspective(matProj, cam.fov, aspect, 0.6, 280.0);
+    M4.lookAt(matView, camPos, camTarget, [0, 1, 0]);
+    M4.multiply(matVP, matProj, matView);
+    M4.invert(matInvVP, matVP);
+
+    // Camera basis vectors for billboard particles
+    const camRight = [matView[0], matView[4], matView[8]];
+    const camUp    = [matView[1], matView[5], matView[9]];
+
+    // Atmosphere & rotating lighthouse beam
+    const atm = computeAtmosphere(cyclePhase);
+    const lhAngle = elapsed * 0.62;
+    const lhPos = [town.lighthousePos[0], town.lighthouseLanternY, town.lighthousePos[2]];
+    const lhDir = [Math.sin(lhAngle), -0.14, Math.cos(lhAngle)];
+
+    // Light VP for Sun Shadow Map
+    const sunEye = [
+      atm.sunDir[0] * 62.0,
+      Math.max(12.0, atm.sunDir[1] * 62.0),
+      atm.sunDir[2] * 62.0 - 4.0
+    ];
+    M4.lookAt(matLightView, sunEye, [0, 2, -4], [0, 1, 0]);
+    M4.multiply(matLightVP, matLightProj, matLightView);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+
+    // ========================================================
+    // PASS 1: Sun Shadow Map (2048x2048)
+    // ========================================================
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO.fbo);
+    gl.viewport(0, 0, shadowFBO.size, shadowFBO.size);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(progShadow.prog);
+    gl.uniformMatrix4fv(progShadow.u.uLightVP, false, matLightVP);
+    gl.uniform1f(progShadow.u.uTime, elapsed);
+    gl.uniform1f(progShadow.u.uWind, sim.wind);
+    drawAllSolidScene(progShadow, true);
+
+    // ========================================================
+    // PASS 2: Planar Water Reflection (512x288, mirrored across y = 0)
+    // ========================================================
+    gl.bindFramebuffer(gl.FRAMEBUFFER, reflFBO.fbo);
+    gl.viewport(0, 0, reflFBO.w, reflFBO.h);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const reflCamPos = [camPos[0], -camPos[1], camPos[2]];
+    const reflTarget = [camTarget[0], -camTarget[1], camTarget[2]];
+    M4.lookAt(matReflView, reflCamPos, reflTarget, [0, 1, 0]);
+    M4.multiply(matReflVP, matProj, matReflView);
+    M4.invert(matReflInvVP, matReflVP);
+
+    renderSkyPass(matReflInvVP, reflCamPos, atm);
+    bindMainUniforms(matReflVP, reflCamPos, atm, lhPos, lhDir, -0.2);
+    drawAllSolidScene(progMain, false);
+
+    // ========================================================
+    // PASS 3: Main Viewport (Sky + Solid Town + Reflected Ocean)
+    // ========================================================
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    renderSkyPass(matInvVP, camPos, atm);
+    bindMainUniforms(matVP, camPos, atm, lhPos, lhDir, -999.0);
+    drawAllSolidScene(progMain, false);
+
+    // Ocean Surface Pass (alpha blended for soft sandy shoreline edges)
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(progWater.prog);
+    gl.uniformMatrix4fv(progWater.u.uVP, false, matVP);
+    gl.uniform1f(progWater.u.uTime, elapsed);
+    gl.uniform1f(progWater.u.uStorm, sim.storm);
+    gl.uniform4f(progWater.u.uTsunami, sim.tsunamiActive ? 1.0 : 0.0, sim.t, sim.tsunamiDrawback, sim.tsunamiWaveZ);
+    gl.uniform4f(progWater.u.uTsunami2, sim.tsunamiWaveH, sim.tsunamiWaveW, sim.tsunamiFlood, sim.quakeSlosh);
+    gl.uniform4f(progWater.u.uRipple, sim.rippleX, sim.rippleZ, sim.rippleR, sim.rippleAmp);
+    gl.uniform4f(progWater.u.uTornado, sim.tornadoX, sim.tornadoZ, sim.tornadoActive, sim.tornadoR);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, reflFBO.colorTex);
+    gl.uniform1i(progWater.u.uReflTex, 0);
+
+    gl.uniform3fv(progWater.u.uCamPos, camPos);
+    gl.uniform3fv(progWater.u.uSunDir, atm.sunDir);
+    gl.uniform3fv(progWater.u.uSunColor, atm.sunColor);
+    gl.uniform3fv(progWater.u.uSkyZenith, atm.skyZenith);
+    gl.uniform3fv(progWater.u.uSkyHorizon, atm.skyHorizon);
+    gl.uniform1f(progWater.u.uNight, atm.night);
+    gl.uniform1f(progWater.u.uFlash, sim.flash);
+    gl.uniform3fv(progWater.u.uDynLightPos, sim.dynLightPos);
+    gl.uniform3fv(progWater.u.uDynLightCol, sim.dynLightCol);
+    gl.uniform3fv(progWater.u.uLhPos, lhPos);
+    gl.uniform3fv(progWater.u.uLhDir, lhDir);
+
+    gl.bindVertexArray(ocean.vao);
+    gl.drawElements(gl.TRIANGLES, ocean.count, ocean.indexType, 0);
+    gl.bindVertexArray(null);
+
+    // ========================================================
+    // PASS 4: Volumetric FX (Lighthouse Beam, Tornado Funnel, Shockwave) & Particles
+    // ========================================================
+    gl.depthMask(false);
+    gl.useProgram(progFX.prog);
+    gl.uniformMatrix4fv(progFX.u.uVP, false, matVP);
+    gl.uniform3fv(progFX.u.uCamPos, camPos);
+    gl.uniform1f(progFX.u.uTime, elapsed);
+
+    // 4a. Sweeping Volumetric Lighthouse Beam (turns on smoothly at dusk & night!)
+    if (atm.night > 0.04) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.uniform1i(progFX.u.uMode, 0);
+      gl.uniform1f(progFX.u.uAlpha, atm.night);
+      // Two opposing beams rotating 360 degrees
+      for (const off of [0, Math.PI]) {
+        M4.fromTRS(matTemp, lhPos[0], lhPos[1], lhPos[2], 0.14, lhAngle + off, 0);
+        gl.uniformMatrix4fv(progFX.u.uModel, false, matTemp);
+        gl.bindVertexArray(town.beamMesh.vao);
+        gl.drawElements(gl.TRIANGLES, town.beamMesh.count, town.beamMesh.indexType, 0);
+      }
+    }
+
+    // 4b. Swirling 3D Tornado Funnel
+    if (sim.tornadoActive > 0.02) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1i(progFX.u.uMode, 1);
+      gl.uniform1f(progFX.u.uAlpha, sim.tornadoActive);
+      M4.fromTRS(matTemp, sim.tornadoX, sim.tornadoY - 0.5, sim.tornadoZ, 0, 0, 0, 1.0, 1.0, 1.0);
+      gl.uniformMatrix4fv(progFX.u.uModel, false, matTemp);
+      gl.bindVertexArray(town.funnelMesh.vao);
+      gl.drawElements(gl.TRIANGLES, town.funnelMesh.count, town.funnelMesh.indexType, 0);
+      // Outer misty sheath
+      M4.fromTRS(matTemp, sim.tornadoX, sim.tornadoY - 0.5, sim.tornadoZ, 0, 1.2, 0, 1.38, 1.02, 1.38);
+      gl.uniformMatrix4fv(progFX.u.uModel, false, matTemp);
+      gl.uniform1f(progFX.u.uAlpha, sim.tornadoActive * 0.45);
+      gl.drawElements(gl.TRIANGLES, town.funnelMesh.count, town.funnelMesh.indexType, 0);
+    }
+
+    // 4c. Expanding Meteor Impact Shockwave Ring
+    if (sim.shockwaveAlpha > 0.01) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.uniform1i(progFX.u.uMode, 2);
+      gl.uniform1f(progFX.u.uAlpha, sim.shockwaveAlpha);
+      M4.fromTRS(
+        matTemp,
+        WORLD.craterX, sim.meteorTarget[1] + 0.5, WORLD.craterZ,
+        0, 0, 0,
+        sim.shockwaveR, 1.6 + sim.shockwaveR * 0.08, sim.shockwaveR
+      );
+      gl.uniformMatrix4fv(progFX.u.uModel, false, matTemp);
+      gl.bindVertexArray(town.shockwaveMesh.vao);
+      gl.drawElements(gl.TRIANGLES, town.shockwaveMesh.count, town.shockwaveMesh.indexType, 0);
+    }
+
+    gl.bindVertexArray(null);
+    gl.depthMask(true);
+
+    // 4d. Instanced Billboard Particles (Chimney Smoke, Spray, Dust, Fire, Embers, Tornado Dust)
+    particles.render(gl, progParticle, matVP, camRight, camUp);
+
+    gl.disable(gl.BLEND);
+    gl.enable(gl.CULL_FACE);
+  }
+
+  let renderErrShown = false;
+  function safeFrame(now) {
+    try {
+      frame(now);
+    } catch (err) {
+      if (!renderErrShown) {
+        renderErrShown = true;
+        console.error('Render error:', err);
+        const d = document.createElement('pre');
+        d.style.cssText = 'position:fixed;top:12px;left:12px;z-index:9999;background:#200;color:#fcc;padding:10px;border-radius:8px;font-size:12px;';
+        d.textContent = 'Render error: ' + (err && err.message ? err.message : String(err));
+        document.body.appendChild(d);
+      }
+    }
+  }
+  requestAnimationFrame(safeFrame);
+}
+
+function bootDisasterTown() {
+  try {
+    initDisasterTown();
+  } catch (err) {
+    console.error('Init error:', err);
+    const d = document.createElement('pre');
+    d.style.cssText = 'position:fixed;top:12px;left:12px;right:12px;z-index:9999;background:#200;color:#fcc;padding:12px;border-radius:8px;white-space:pre-wrap;font-size:12px;';
+    d.textContent = 'Init error: ' + (err && err.stack ? err.stack : String(err));
+    document.body.appendChild(d);
+  }
+}
+
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', bootDisasterTown);
+} else {
+  bootDisasterTown();
+}
+
+  </script>
+</body>
+</html>
